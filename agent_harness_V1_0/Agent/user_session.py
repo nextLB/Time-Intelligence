@@ -10,18 +10,22 @@ from langchain_core.messages import (
     BaseMessage,
     HumanMessage,
     SystemMessage,
+    ToolMessage,
 )
 from langchain_openai import ChatOpenAI
 
 from config import (
     BASE_URL,
+    MAX_TOOL_ROUNDS,
     RAG_ENABLED,
     RAG_TOP_K,
     SYSTEM_PROMPT,
     TEMPERATURE,
+    TOOL_CALLING_ENABLED,
 )
 
 from RAG import ChromaRAG
+from tools import get_default_registry
 
 
 logger = logging.getLogger("agent_engine")
@@ -77,6 +81,21 @@ class UserSession:
         # RAG：创建独立封装对象（内部类级单例，进程内只加载一次）
         self.rag = ChromaRAG(enabled=RAG_ENABLED, top_k=RAG_TOP_K)
 
+        # 工具：进程级单例注册表 + 绑定到模型（只绑定一次）
+        self.tools = get_default_registry()
+
+        tool_list = (
+            self.tools.list_tools()
+            if TOOL_CALLING_ENABLED
+            else []
+        )
+
+        self.llm_with_tools = (
+            self.llm.bind_tools(tool_list)
+            if tool_list
+            else self.llm
+        )
+
     def is_alive(self) -> bool:
         return self.alive
 
@@ -103,7 +122,7 @@ class UserSession:
         })
 
     def handle_chat(self, text: str) -> None:
-        """执行一轮 LangChain 流式推理，边生成边推送给客户端。"""
+        """执行一轮推理：支持按需调用工具，流式推送最终回答。"""
         if not self.alive:
             return
 
@@ -134,61 +153,151 @@ class UserSession:
                 ),
             )
 
-        answer_parts: list[str] = []
-        usage_data = None
+        total_usage = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
         served_model = None
 
         try:
-            for chunk in self.llm.stream(llm_messages):
+            # 最多 MAX_TOOL_ROUNDS 次工具调用 + 1 次最终回答
+            for _round in range(MAX_TOOL_ROUNDS + 1):
+                gathered = None
+                turn_parts: list[str] = []
+
+                # 流式消费一次模型输出
+                for chunk in self.llm_with_tools.stream(llm_messages):
+                    if not self.alive:
+                        return
+
+                    # 累加 token 用量
+                    usage = getattr(chunk, "usage_metadata", None)
+
+                    if usage:
+                        total_usage["prompt_tokens"] += (
+                            usage.get("input_tokens") or 0
+                        )
+                        total_usage["completion_tokens"] += (
+                            usage.get("output_tokens") or 0
+                        )
+                        total_usage["total_tokens"] += (
+                            usage.get("total_tokens") or 0
+                        )
+
+                    # 记录接口实际返回的模型标识
+                    metadata = getattr(
+                        chunk,
+                        "response_metadata",
+                        None,
+                    )
+
+                    if metadata:
+                        model_name = (
+                            metadata.get("model_name")
+                            or metadata.get("model")
+                        )
+
+                        if model_name:
+                            served_model = model_name
+
+                    # 合并片段，用于拿到完整的 tool_calls
+                    gathered = (
+                        chunk
+                        if gathered is None
+                        else gathered + chunk
+                    )
+
+                    # 实时推送文本增量
+                    content = chunk.content
+
+                    if isinstance(content, str) and content:
+                        turn_parts.append(content)
+
+                        if not self._send_delta(content):
+                            return
+
                 if not self.alive:
                     return
 
-                usage = getattr(chunk, "usage_metadata", None)
+                if gathered is None:
+                    break
 
-                if usage:
-                    usage_data = {
-                        "prompt_tokens": usage.get("input_tokens"),
-                        "completion_tokens": usage.get("output_tokens"),
-                        "total_tokens": usage.get("total_tokens"),
-                    }
+                tool_calls = (
+                    getattr(gathered, "tool_calls", None) or []
+                )
 
-                # 记录接口实际返回的模型标识，用于核对请求是否被转发
-                metadata = getattr(chunk, "response_metadata", None)
+                # 情况 A：无工具调用 → 这就是最终回答
+                if not tool_calls:
+                    answer_text = "".join(turn_parts)
 
-                if metadata:
-                    model_name = (
-                        metadata.get("model_name")
-                        or metadata.get("model")
+                    self.messages.append(
+                        AIMessage(content=answer_text)
                     )
 
-                    if model_name:
-                        served_model = model_name
+                    logger.info(
+                        f"user_id={self.user_id} "
+                        f"请求model={self.model} "
+                        f"接口={BASE_URL} "
+                        f"API返回model={served_model} "
+                        f"回答字符数={len(answer_text)} "
+                        f"usage={total_usage}"
+                    )
 
-                content = chunk.content
+                    self.send({
+                        "type": "response_done",
+                        "text": answer_text,
+                        "usage": total_usage,
+                    })
+                    return
 
-                if isinstance(content, str) and content:
-                    answer_parts.append(content)
+                # 情况 B：有工具调用 → 把助手的工具请求加入本轮上下文
+                llm_messages.append(
+                    AIMessage(
+                        content=gathered.content or "",
+                        tool_calls=tool_calls,
+                    )
+                )
 
-                    if not self._send_delta(content):
-                        return
+                # 依次执行工具，并把结果作为 ToolMessage 回填
+                for call in tool_calls:
+                    name = call.get("name")
+                    args = call.get("args") or {}
+                    call_id = call.get("id")
 
-            if not self.alive:
-                return
+                    try:
+                        result = self.tools.invoke(name, args)
+                        result_text = str(result)
+                    except Exception as exc:
+                        logger.exception(
+                            f"user_id={self.user_id} "
+                            f"工具执行失败：{name}"
+                        )
+                        result_text = f"工具执行失败：{exc}"
 
-            answer_text = "".join(answer_parts)
+                    logger.info(
+                        f"user_id={self.user_id} 工具调用 "
+                        f"name={name} args={args} "
+                        f"result={result_text!r}"
+                    )
 
-            self.messages.append(AIMessage(content=answer_text))
+                    llm_messages.append(
+                        ToolMessage(
+                            content=result_text,
+                            tool_call_id=call_id,
+                        )
+                    )
 
-            logger.info(
-                f"user_id={self.user_id} 请求model={self.model} "
-                f"接口={BASE_URL} API返回model={served_model} "
-                f"回答字符数={len(answer_text)} usage={usage_data}"
+            # 超过最大轮数仍无最终回答 → 终止本轮
+            logger.warning(
+                f"user_id={self.user_id} 工具调用轮数超限"
             )
 
+            del self.messages[history_index:]
+
             self.send({
-                "type": "response_done",
-                "text": answer_text,
-                "usage": usage_data,
+                "type": "error",
+                "message": "工具调用轮数超限，已终止本轮",
             })
 
         except Exception as exc:

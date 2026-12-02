@@ -15,4 +15,8 @@
 
         ./run_app.ps1
 
+## RAG
+
+    启动指定的虚拟环境直接运行： python ./build_RAG.py即可
+
 

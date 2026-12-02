@@ -1,0 +1,58 @@
+
+#ifndef BACKEND_CONTROLLER_H
+#define BACKEND_CONTROLLER_H
+
+#include <QByteArray>
+#include <QObject>
+#include <QString>
+
+#include "backend_event_handler.h"
+#include "main_window.h"
+
+class QEvent;
+class QJsonObject;
+class QTcpSocket;
+
+
+// 负责与 Python 引擎建立 TCP 连接并收发 JSONL 协议
+class BackendController : public QObject
+{
+public:
+    explicit BackendController(
+        const QString &host,
+        quint16 port,
+        QObject *parent = nullptr
+    );
+
+    void bindUi(const BackendUiRefs &refs);
+
+    void disconnectFromHost();
+
+protected:
+    // 处理输入框回车发送 / Ctrl+Enter 换行
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    void onConnectClicked();
+    void onSendClicked();
+    void onDisconnectClicked();
+
+    void onSocketConnected();
+    void onReadyRead();
+    void onSocketDisconnected();
+    void onSocketError();
+
+    void sendRequest(const QJsonObject &request);
+
+private:
+    QTcpSocket *m_socket = nullptr;
+    BackendUiRefs m_ui;
+    BackendState m_state;
+    QByteArray m_buffer;
+    QString m_host;
+    quint16 m_port = 0;
+    bool m_socketFailureNotified = false;
+    bool m_imeComposing = false;
+};
+
+#endif // BACKEND_CONTROLLER_H

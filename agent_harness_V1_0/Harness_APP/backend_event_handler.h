@@ -16,6 +16,9 @@ struct BackendState {
     QString skKey;
     QString model;
 
+    // 本次断开是否由用户主动发起（用于忽略正常的对端关闭错误）
+    bool expectDisconnect = false;
+
     // 当前助手流式消息的渲染状态（支持 Markdown 增量重绘）
     bool assistantActive = false;
     int assistantBlockPos = -1;

@@ -661,6 +661,8 @@ void handleBackendEvent(
     // --------------------------------------------------------
 
     else if (eventType == "disconnected") {
+        state.expectDisconnect = true;
+
         setBackendUiDisconnected(ui, state);
 
         appendChatNotice(

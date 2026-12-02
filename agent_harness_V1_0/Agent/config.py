@@ -79,4 +79,4 @@ RAG_TOP_K = 3
 TOOL_CALLING_ENABLED = True
 
 # 单轮对话内允许的最大工具调用轮数，防止模型反复调用死循环
-MAX_TOOL_ROUNDS = 4
+MAX_TOOL_ROUNDS = 10

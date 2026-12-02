@@ -163,6 +163,7 @@ void BackendController::onConnectClicked()
     m_state.skKey = skKey;
     m_socketFailureNotified = false;
 
+    m_reconnectPending = true;
     m_socket->abort();
     m_buffer.clear();
 
@@ -236,6 +237,8 @@ void BackendController::onDisconnectClicked()
     request.insert("user_id", m_state.userId);
     request.insert("sk-key", m_state.skKey);
 
+    m_state.expectDisconnect = true;
+
     sendRequest(request);
 
     m_ui.disconnectButton->setEnabled(false);
@@ -250,6 +253,12 @@ void BackendController::onDisconnectClicked()
 void BackendController::onSocketConnected()
 {
     m_socketFailureNotified = false;
+    m_reconnectPending = false;
+    m_state.expectDisconnect = false;
+
+    // 输入框是 sk-key 的唯一来源：重连时旧的 disconnected 回调
+    // 会清空 state，这里重新读取，避免发出空 key 的请求。
+    m_state.skKey = m_ui.skKeyInput->text().trimmed();
 
     // 模型不在此处选择，由后端 config.py 统一决定
     QJsonObject request;
@@ -276,17 +285,25 @@ void BackendController::onReadyRead()
 
 void BackendController::onSocketDisconnected()
 {
+    // abort() 旧连接触发的过期信号：忽略，避免清空刚输入的状态
+    if (m_reconnectPending) {
+        m_reconnectPending = false;
+        return;
+    }
+
+    m_state.expectDisconnect = false;
+
     const bool wasConnected = m_state.connected;
 
     setBackendUiDisconnected(m_ui, m_state);
 
-    if (!m_socketFailureNotified) {
+    // 主动断开时后端会先推送 disconnected 事件（已提示过），
+    // 这里只在连接意外中断时补充提示，避免重复。
+    if (wasConnected && !m_socketFailureNotified) {
         appendChatNotice(
             m_ui,
             m_state,
-            wasConnected
-                ? "与后端的连接已断开"
-                : "与后端断开连接",
+            "与后端的连接已断开",
             "#778595"
         );
     }
@@ -301,9 +318,17 @@ void BackendController::onSocketDisconnected()
 
 void BackendController::onSocketError()
 {
+    m_reconnectPending = false;
+
+    // 主动断开后服务端关闭连接，Qt 会报 RemoteHostClosedError，
+    // 这属于正常关闭，不向用户显示为错误。
+    const bool normalRemoteClose =
+        m_socket->error() == QAbstractSocket::RemoteHostClosedError &&
+        m_state.expectDisconnect;
+
     setBackendUiDisconnected(m_ui, m_state);
 
-    if (!m_socketFailureNotified) {
+    if (!m_socketFailureNotified && !normalRemoteClose) {
         m_socketFailureNotified = true;
 
         appendChatNotice(

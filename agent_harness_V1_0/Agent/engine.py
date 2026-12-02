@@ -213,6 +213,8 @@ class AgentEngine:
 
                 buffer += data
 
+                close_connection = False
+
                 while b"\n" in buffer:
                     line, buffer = buffer.split(b"\n", 1)
 
@@ -238,8 +240,10 @@ class AgentEngine:
                         self._handle_chat(conn, request, session)
 
                     elif request_type == "disconnect":
-                        self._handle_disconnect(conn, session)
-                        session = None
+                        if self._handle_disconnect(conn, session):
+                            session = None
+                            close_connection = True
+                            break
 
                     else:
                         _send_event(
@@ -249,6 +253,9 @@ class AgentEngine:
                                 "message": "未知请求类型",
                             },
                         )
+
+                if close_connection:
+                    break
 
         except OSError:
             pass
@@ -398,9 +405,10 @@ class AgentEngine:
         self,
         conn: socket.socket,
         session: UserSession | None,
-    ) -> None:
+    ) -> bool:
+        """处理主动断开，返回是否应关闭当前 TCP 连接。"""
         if session is None:
-            return
+            return False
 
         user_id = session.user_id
 
@@ -418,3 +426,5 @@ class AgentEngine:
         logger.info(
             f"user_id={user_id} 主动断开，ID 已回收"
         )
+
+        return True

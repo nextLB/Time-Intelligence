@@ -53,6 +53,7 @@ private:
     quint16 m_port = 0;
     bool m_socketFailureNotified = false;
     bool m_imeComposing = false;
+    bool m_reconnectPending = false;
 };
 
 #endif // BACKEND_CONTROLLER_H

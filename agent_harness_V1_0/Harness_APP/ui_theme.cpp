@@ -127,6 +127,26 @@ void applyDarkTheme(QApplication &app)
             background-color: #293B3A;
         }
 
+        QPushButton#profileButton,
+        QPushButton#logoutButton {
+            color: #DCE5EE;
+            background-color: #1A2632;
+            border: 1px solid #344454;
+            border-radius: 8px;
+            padding: 6px 12px;
+        }
+
+        QPushButton#profileButton:hover,
+        QPushButton#logoutButton:hover {
+            background-color: #223142;
+        }
+
+        QPushButton#profileButton:disabled,
+        QPushButton#logoutButton:disabled {
+            color: #718078;
+            background-color: #17212C;
+        }
+
         QLabel#userIdLabel {
             color: #69D8C4;
             background-color: transparent;
@@ -174,7 +194,10 @@ void applyDarkTheme(QApplication &app)
         QLineEdit#registerEmailInput,
         QLineEdit#registerCodeInput,
         QLineEdit#registerUsernameInput,
-        QLineEdit#registerPasswordInput {
+        QLineEdit#registerPasswordInput,
+        QLineEdit#profileUsernameInput,
+        QLineEdit#profileOldPasswordInput,
+        QLineEdit#profileNewPasswordInput {
             color: #DCE5EE;
             background-color: #0B1016;
             border: 1px solid #344454;
@@ -185,7 +208,9 @@ void applyDarkTheme(QApplication &app)
         }
 
         QPushButton#loginButton,
-        QPushButton#registerButton {
+        QPushButton#registerButton,
+        QPushButton#profileSaveButton,
+        QPushButton#profileChangePasswordButton {
             color: #071411;
             background-color: #54CDB7;
             border: none;
@@ -195,17 +220,22 @@ void applyDarkTheme(QApplication &app)
         }
 
         QPushButton#loginButton:hover,
-        QPushButton#registerButton:hover {
+        QPushButton#registerButton:hover,
+        QPushButton#profileSaveButton:hover,
+        QPushButton#profileChangePasswordButton:hover {
             background-color: #69D8C4;
         }
 
         QPushButton#loginButton:disabled,
-        QPushButton#registerButton:disabled {
+        QPushButton#registerButton:disabled,
+        QPushButton#profileSaveButton:disabled,
+        QPushButton#profileChangePasswordButton:disabled {
             color: #718078;
             background-color: #293B3A;
         }
 
-        QPushButton#sendCodeButton {
+        QPushButton#sendCodeButton,
+        QPushButton#profileCloseButton {
             color: #DCE5EE;
             background-color: #1A2632;
             border: 1px solid #344454;
@@ -213,16 +243,48 @@ void applyDarkTheme(QApplication &app)
             padding: 4px 10px;
         }
 
-        QPushButton#sendCodeButton:hover {
+        QPushButton#sendCodeButton:hover,
+        QPushButton#profileCloseButton:hover {
             background-color: #223142;
         }
 
-        QPushButton#sendCodeButton:disabled {
+        QPushButton#sendCodeButton:disabled,
+        QPushButton#profileCloseButton:disabled {
             color: #718078;
             background-color: #17212C;
         }
 
         QLabel#authStatusLabel {
+            color: #9FB0C0;
+            background-color: transparent;
+            font-size: 12px;
+        }
+
+        QDialog#profileDialog {
+            background-color: #0B1016;
+        }
+
+        QLabel#profileTitleLabel {
+            color: #E6EDF3;
+            background-color: transparent;
+            font-size: 16px;
+            font-weight: 600;
+        }
+
+        QLabel#profileInfoLabel {
+            color: #9FB0C0;
+            background-color: transparent;
+            font-size: 12px;
+        }
+
+        QLabel#profileSectionLabel {
+            color: #69D8C4;
+            background-color: transparent;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        QLabel#profileStatusLabel {
             color: #9FB0C0;
             background-color: transparent;
             font-size: 12px;

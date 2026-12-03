@@ -71,9 +71,12 @@ class UserSession:
 
         self.account = dict(account)
         self.account_id = int(account["account_id"])
-        self.history_key = make_history_key(
-            self.account_id,
-            str(account.get("username") or "user"),
+        self.history_key = (
+            str(account.get("history_key") or "")
+            or make_history_key(
+                self.account_id,
+                str(account.get("username") or "user"),
+            )
         )
         self.alive = True
         self.lock = threading.Lock()

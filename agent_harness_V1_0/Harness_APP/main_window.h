@@ -4,6 +4,7 @@
 
 #include <QMainWindow>
 
+class QDialog;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -47,6 +48,21 @@ struct BackendUiRefs {
     QPushButton *registerButton = nullptr;
 
     QLabel *authStatusLabel = nullptr;
+
+    // 账号操作与个人信息
+    QPushButton *profileButton = nullptr;
+    QPushButton *logoutButton = nullptr;
+
+    QDialog *profileDialog = nullptr;
+    QLabel *profileAccountIdLabel = nullptr;
+    QLabel *profileEmailLabel = nullptr;
+    QLineEdit *profileUsernameInput = nullptr;
+    QPushButton *profileSaveButton = nullptr;
+    QLineEdit *profileOldPasswordInput = nullptr;
+    QLineEdit *profileNewPasswordInput = nullptr;
+    QPushButton *profileChangePasswordButton = nullptr;
+    QPushButton *profileCloseButton = nullptr;
+    QLabel *profileStatusLabel = nullptr;
 };
 
 

@@ -36,6 +36,7 @@ struct BackendState {
     QString accountEmail;
     QString accountUsername;
     bool authBusy = false;
+    bool accountBusy = false;
 };
 
 
@@ -55,6 +56,20 @@ void setBackendUiUnauthenticated(
 
 // 根据连接 / 流式 / 历史加载状态更新历史会话控件
 void setHistoryControlsEnabled(
+    const BackendUiRefs &ui,
+    const BackendState &state
+);
+
+
+// 根据登录 / 忙碌状态更新个人信息与切换账号按钮
+void setAccountControlsEnabled(
+    const BackendUiRefs &ui,
+    const BackendState &state
+);
+
+
+// 打开并填充个人信息弹窗
+void openProfileDialog(
     const BackendUiRefs &ui,
     const BackendState &state
 );

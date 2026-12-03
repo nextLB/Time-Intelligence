@@ -2,6 +2,7 @@
 #include "main_window.h"
 
 #include <QAbstractItemView>
+#include <QDialog>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -120,6 +121,28 @@ MainWindow::MainWindow(QWidget *parent)
     disconnectButton->setCursor(Qt::PointingHandCursor);
     disconnectButton->setEnabled(false);
 
+    auto *profileButton = new QPushButton(
+        "个人信息",
+        connectionPanel
+    );
+
+    profileButton->setObjectName("profileButton");
+    profileButton->setFixedHeight(34);
+    profileButton->setMinimumWidth(80);
+    profileButton->setCursor(Qt::PointingHandCursor);
+    profileButton->setEnabled(false);
+
+    auto *logoutButton = new QPushButton(
+        "切换账号",
+        connectionPanel
+    );
+
+    logoutButton->setObjectName("logoutButton");
+    logoutButton->setFixedHeight(34);
+    logoutButton->setMinimumWidth(80);
+    logoutButton->setCursor(Qt::PointingHandCursor);
+    logoutButton->setEnabled(false);
+
     auto *userIdLabel = new QLabel(
         "未登录",
         connectionPanel
@@ -130,6 +153,8 @@ MainWindow::MainWindow(QWidget *parent)
     connectionLayout->addWidget(skKeyInput);
     connectionLayout->addWidget(connectButton);
     connectionLayout->addWidget(disconnectButton);
+    connectionLayout->addWidget(profileButton);
+    connectionLayout->addWidget(logoutButton);
     connectionLayout->addStretch(1);
     connectionLayout->addWidget(userIdLabel);
 
@@ -515,7 +540,129 @@ MainWindow::MainWindow(QWidget *parent)
 
 
     // --------------------------------------------------------
-    // 6. 保存控件引用
+    // 6. 个人信息弹窗
+    // --------------------------------------------------------
+
+    auto *profileDialog = new QDialog(this);
+
+    profileDialog->setObjectName("profileDialog");
+    profileDialog->setWindowTitle("个人信息");
+    profileDialog->setModal(true);
+    profileDialog->setFixedWidth(420);
+
+    auto *profileLayout = new QVBoxLayout(profileDialog);
+
+    profileLayout->setContentsMargins(24, 22, 24, 20);
+    profileLayout->setSpacing(10);
+
+    auto *profileTitleLabel = new QLabel(
+        "个人信息",
+        profileDialog
+    );
+
+    profileTitleLabel->setObjectName("profileTitleLabel");
+    profileTitleLabel->setAlignment(Qt::AlignCenter);
+
+    auto *profileAccountIdLabel = new QLabel(
+        "账号 ID：-",
+        profileDialog
+    );
+
+    profileAccountIdLabel->setObjectName("profileInfoLabel");
+
+    auto *profileEmailLabel = new QLabel(
+        "邮箱：-",
+        profileDialog
+    );
+
+    profileEmailLabel->setObjectName("profileInfoLabel");
+
+    auto *profileUsernameInput = new QLineEdit(profileDialog);
+
+    profileUsernameInput->setObjectName("profileUsernameInput");
+    profileUsernameInput->setPlaceholderText("用户名");
+    profileUsernameInput->setFixedHeight(34);
+
+    auto *profileSaveButton = new QPushButton(
+        "保存用户名",
+        profileDialog
+    );
+
+    profileSaveButton->setObjectName("profileSaveButton");
+    profileSaveButton->setFixedHeight(34);
+    profileSaveButton->setCursor(Qt::PointingHandCursor);
+
+    auto *passwordTitleLabel = new QLabel(
+        "修改密码",
+        profileDialog
+    );
+
+    passwordTitleLabel->setObjectName("profileSectionLabel");
+
+    auto *profileOldPasswordInput = new QLineEdit(profileDialog);
+
+    profileOldPasswordInput->setObjectName(
+        "profileOldPasswordInput"
+    );
+    profileOldPasswordInput->setPlaceholderText("原密码");
+    profileOldPasswordInput->setEchoMode(QLineEdit::Password);
+    profileOldPasswordInput->setFixedHeight(34);
+
+    auto *profileNewPasswordInput = new QLineEdit(profileDialog);
+
+    profileNewPasswordInput->setObjectName(
+        "profileNewPasswordInput"
+    );
+    profileNewPasswordInput->setPlaceholderText(
+        "新密码（至少 8 位）"
+    );
+    profileNewPasswordInput->setEchoMode(QLineEdit::Password);
+    profileNewPasswordInput->setFixedHeight(34);
+
+    auto *profileChangePasswordButton = new QPushButton(
+        "修改密码",
+        profileDialog
+    );
+
+    profileChangePasswordButton->setObjectName(
+        "profileChangePasswordButton"
+    );
+    profileChangePasswordButton->setFixedHeight(34);
+    profileChangePasswordButton->setCursor(
+        Qt::PointingHandCursor
+    );
+
+    auto *profileStatusLabel = new QLabel("", profileDialog);
+
+    profileStatusLabel->setObjectName("profileStatusLabel");
+    profileStatusLabel->setWordWrap(true);
+
+    auto *profileCloseButton = new QPushButton(
+        "关闭",
+        profileDialog
+    );
+
+    profileCloseButton->setObjectName("profileCloseButton");
+    profileCloseButton->setFixedHeight(34);
+    profileCloseButton->setCursor(Qt::PointingHandCursor);
+
+    profileLayout->addWidget(profileTitleLabel);
+    profileLayout->addWidget(profileAccountIdLabel);
+    profileLayout->addWidget(profileEmailLabel);
+    profileLayout->addWidget(profileUsernameInput);
+    profileLayout->addWidget(profileSaveButton);
+    profileLayout->addWidget(passwordTitleLabel);
+    profileLayout->addWidget(profileOldPasswordInput);
+    profileLayout->addWidget(profileNewPasswordInput);
+    profileLayout->addWidget(profileChangePasswordButton);
+    profileLayout->addWidget(profileStatusLabel);
+    profileLayout->addWidget(profileCloseButton);
+
+    profileDialog->hide();
+
+
+    // --------------------------------------------------------
+    // 7. 保存控件引用
     // --------------------------------------------------------
 
     m_ui.skKeyInput = skKeyInput;
@@ -548,6 +695,20 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui.registerButton = registerButton;
 
     m_ui.authStatusLabel = authStatusLabel;
+
+    m_ui.profileButton = profileButton;
+    m_ui.logoutButton = logoutButton;
+
+    m_ui.profileDialog = profileDialog;
+    m_ui.profileAccountIdLabel = profileAccountIdLabel;
+    m_ui.profileEmailLabel = profileEmailLabel;
+    m_ui.profileUsernameInput = profileUsernameInput;
+    m_ui.profileSaveButton = profileSaveButton;
+    m_ui.profileOldPasswordInput = profileOldPasswordInput;
+    m_ui.profileNewPasswordInput = profileNewPasswordInput;
+    m_ui.profileChangePasswordButton = profileChangePasswordButton;
+    m_ui.profileCloseButton = profileCloseButton;
+    m_ui.profileStatusLabel = profileStatusLabel;
 }
 
 

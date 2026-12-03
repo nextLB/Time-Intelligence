@@ -4,6 +4,7 @@
 #include "main_window.h"
 
 #include <QColor>
+#include <QDialog>
 #include <QFont>
 #include <QFontMetrics>
 #include <QJsonArray>
@@ -853,6 +854,7 @@ void setBackendUiDisconnected(
 
     setCurrentConversationLabel(ui, state);
     setHistoryControlsEnabled(ui, state);
+    setAccountControlsEnabled(ui, state);
 }
 
 
@@ -868,6 +870,7 @@ void setBackendUiUnauthenticated(
     state.accountEmail.clear();
     state.accountUsername.clear();
     state.authBusy = false;
+    state.accountBusy = false;
 
     if (ui.connectButton) {
         ui.connectButton->setEnabled(false);
@@ -885,9 +888,26 @@ void setBackendUiUnauthenticated(
         ui.registerCodeInput->clear();
     }
 
+    if (ui.profileDialog) {
+        ui.profileDialog->hide();
+    }
+
+    if (ui.profileOldPasswordInput) {
+        ui.profileOldPasswordInput->clear();
+    }
+
+    if (ui.profileNewPasswordInput) {
+        ui.profileNewPasswordInput->clear();
+    }
+
+    if (ui.profileStatusLabel) {
+        ui.profileStatusLabel->clear();
+    }
+
     setAccountLabel(ui, state);
     showAuthPage(ui);
     setAuthControlsEnabled(ui, state);
+    setAccountControlsEnabled(ui, state);
 }
 
 
@@ -916,6 +936,84 @@ void setHistoryControlsEnabled(
     if (ui.conversationList) {
         ui.conversationList->setEnabled(enabled);
     }
+}
+
+
+void setAccountControlsEnabled(
+    const BackendUiRefs &ui,
+    const BackendState &state
+)
+{
+    const bool enabled =
+        state.loggedIn &&
+        !state.assistantActive &&
+        !state.accountBusy;
+
+    if (ui.profileButton) {
+        ui.profileButton->setEnabled(enabled);
+    }
+
+    if (ui.logoutButton) {
+        ui.logoutButton->setEnabled(enabled);
+    }
+
+    const bool actionsEnabled =
+        state.loggedIn && !state.accountBusy;
+
+    if (ui.profileSaveButton) {
+        ui.profileSaveButton->setEnabled(actionsEnabled);
+    }
+
+    if (ui.profileChangePasswordButton) {
+        ui.profileChangePasswordButton->setEnabled(actionsEnabled);
+    }
+}
+
+
+void openProfileDialog(
+    const BackendUiRefs &ui,
+    const BackendState &state
+)
+{
+    if (!ui.profileDialog) {
+        return;
+    }
+
+    if (ui.profileAccountIdLabel) {
+        ui.profileAccountIdLabel->setText(
+            QString("账号 ID：%1").arg(state.accountId)
+        );
+    }
+
+    if (ui.profileEmailLabel) {
+        ui.profileEmailLabel->setText(
+            "邮箱：" + state.accountEmail
+        );
+    }
+
+    if (ui.profileUsernameInput) {
+        ui.profileUsernameInput->setText(
+            state.accountUsername
+        );
+    }
+
+    if (ui.profileOldPasswordInput) {
+        ui.profileOldPasswordInput->clear();
+    }
+
+    if (ui.profileNewPasswordInput) {
+        ui.profileNewPasswordInput->clear();
+    }
+
+    if (ui.profileStatusLabel) {
+        ui.profileStatusLabel->clear();
+    }
+
+    setAccountControlsEnabled(ui, state);
+
+    ui.profileDialog->show();
+    ui.profileDialog->raise();
+    ui.profileDialog->activateWindow();
 }
 
 
@@ -1026,6 +1124,11 @@ void handleBackendEvent(
         state.accountUsername =
             event.value("username").toString();
         state.authBusy = false;
+        state.accountBusy = false;
+
+        if (ui.profileDialog) {
+            ui.profileDialog->hide();
+        }
 
         if (ui.loginPasswordInput) {
             ui.loginPasswordInput->clear();
@@ -1047,6 +1150,7 @@ void handleBackendEvent(
         showChatPage(ui);
         setAuthStatus(ui, QString());
         setAuthControlsEnabled(ui, state);
+        setAccountControlsEnabled(ui, state);
 
         const QString name = state.accountUsername.isEmpty()
             ? state.accountEmail
@@ -1094,6 +1198,73 @@ void handleBackendEvent(
         );
     }
 
+    else if (eventType == "profile_updated") {
+        state.accountBusy = false;
+        state.accountUsername =
+            event.value("username").toString();
+        state.accountEmail = event.value("email").toString();
+
+        if (ui.profileUsernameInput) {
+            ui.profileUsernameInput->setText(
+                state.accountUsername
+            );
+        }
+
+        if (ui.loginAccountInput) {
+            ui.loginAccountInput->setText(
+                state.accountUsername
+            );
+        }
+
+        if (ui.profileStatusLabel) {
+            ui.profileStatusLabel->setText("用户名已更新");
+        }
+
+        setAccountLabel(ui, state);
+        setAccountControlsEnabled(ui, state);
+    }
+
+    else if (eventType == "password_changed") {
+        state.accountBusy = false;
+
+        if (ui.profileOldPasswordInput) {
+            ui.profileOldPasswordInput->clear();
+        }
+
+        if (ui.profileNewPasswordInput) {
+            ui.profileNewPasswordInput->clear();
+        }
+
+        if (ui.profileStatusLabel) {
+            ui.profileStatusLabel->setText("密码修改成功");
+        }
+
+        setAccountControlsEnabled(ui, state);
+    }
+
+    else if (eventType == "profile_error") {
+        state.accountBusy = false;
+
+        if (ui.profileStatusLabel) {
+            ui.profileStatusLabel->setText(
+                "错误：" + event.value("message").toString()
+            );
+        }
+
+        setAccountControlsEnabled(ui, state);
+    }
+
+    else if (eventType == "logged_out") {
+        state.accountBusy = false;
+
+        if (ui.profileDialog) {
+            ui.profileDialog->hide();
+        }
+
+        setBackendUiUnauthenticated(ui, state);
+        setAuthStatus(ui, "已退出登录，可以切换账号");
+    }
+
     // --------------------------------------------------------
     // 1. 连接建立
     // --------------------------------------------------------
@@ -1104,6 +1275,7 @@ void handleBackendEvent(
         state.model = event.value("model").toString();
         state.historyBusy = false;
         state.authBusy = false;
+        state.accountBusy = false;
         state.currentConversationId =
             event.value("conversation_id").toString();
         state.currentConversationTitle =
@@ -1136,6 +1308,7 @@ void handleBackendEvent(
         setCurrentConversationLabel(ui, state);
         setHistoryControlsEnabled(ui, state);
         setAuthControlsEnabled(ui, state);
+        setAccountControlsEnabled(ui, state);
         showChatPage(ui);
 
         const QString name = state.accountUsername.isEmpty()
@@ -1204,6 +1377,7 @@ void handleBackendEvent(
 
         beginAssistant(ui.chatView, state);
         setHistoryControlsEnabled(ui, state);
+        setAccountControlsEnabled(ui, state);
     }
 
     // --------------------------------------------------------
@@ -1243,6 +1417,7 @@ void handleBackendEvent(
 
         finalizeAssistant(ui.chatView, state);
         setHistoryControlsEnabled(ui, state);
+        setAccountControlsEnabled(ui, state);
 
         if (state.connected && ui.sendButton) {
             ui.sendButton->setEnabled(true);
@@ -1255,6 +1430,7 @@ void handleBackendEvent(
 
     else if (eventType == "error") {
         state.historyBusy = false;
+        state.accountBusy = false;
 
         appendChatError(
             ui.chatView,
@@ -1263,6 +1439,7 @@ void handleBackendEvent(
         );
 
         setHistoryControlsEnabled(ui, state);
+        setAccountControlsEnabled(ui, state);
 
         if (state.connected && ui.sendButton) {
             ui.sendButton->setEnabled(true);

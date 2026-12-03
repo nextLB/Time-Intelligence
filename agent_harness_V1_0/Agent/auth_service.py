@@ -11,6 +11,7 @@ from account_store import (
     AccountStore,
     hash_code,
     hash_password,
+    make_history_key,
     verify_password,
 )
 from email_sender import EmailSendError, EmailSender
@@ -245,6 +246,88 @@ class AuthService:
         return self._public_account(account)
 
     # --------------------------------------------------------
+    # 个人信息
+    # --------------------------------------------------------
+
+    def change_username(
+        self,
+        account_id: int,
+        username: str,
+    ) -> dict:
+        """修改用户名；历史会话目录键保持不变。"""
+        username = str(username or "").strip()
+
+        self._validate_username(username)
+
+        account = self.store.find_account_by_id(account_id)
+
+        if account is None:
+            raise AuthError("账号不存在")
+
+        username_key = username.casefold()
+        existing = self.store.find_account_by_username_key(
+            username_key
+        )
+
+        if existing is not None and existing["id"] != account_id:
+            raise AuthError("用户名已被占用")
+
+        try:
+            self.store.update_username(
+                account_id,
+                username,
+                username_key,
+            )
+        except sqlite3.IntegrityError as exc:
+            raise AuthError("用户名已被占用") from exc
+
+        account["username"] = username
+        account["username_key"] = username_key
+
+        logger.info(
+            f"账号用户名已更新：account_id={account_id}"
+        )
+
+        return self._public_account(account)
+
+    def change_password(
+        self,
+        account_id: int,
+        old_password: str,
+        new_password: str,
+    ) -> None:
+        """校验原密码后修改密码。"""
+        account = self.store.find_account_by_id(account_id)
+
+        if account is None:
+            raise AuthError("账号不存在")
+
+        if not verify_password(
+            old_password or "",
+            account["password_salt"],
+            account["password_hash"],
+            account["password_iterations"],
+        ):
+            raise AuthError("原密码不正确")
+
+        self._validate_password(new_password)
+
+        password_hash, salt, iterations = hash_password(
+            new_password
+        )
+
+        self.store.update_password(
+            account_id,
+            password_hash,
+            salt,
+            iterations,
+        )
+
+        logger.info(
+            f"账号密码已更新：account_id={account_id}"
+        )
+
+    # --------------------------------------------------------
     # 内部工具
     # --------------------------------------------------------
 
@@ -282,4 +365,11 @@ class AuthService:
             "account_id": account["id"],
             "email": account["email"],
             "username": account["username"],
+            "history_key": account.get(
+                "history_key",
+                make_history_key(
+                    account["id"],
+                    account["username"],
+                ),
+            ),
         }

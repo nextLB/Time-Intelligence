@@ -111,6 +111,7 @@ class AccountStore:
                     password_hash TEXT NOT NULL,
                     password_salt TEXT NOT NULL,
                     password_iterations INTEGER NOT NULL,
+                    history_key TEXT NOT NULL DEFAULT '',
                     created_at INTEGER NOT NULL,
                     last_login_at INTEGER
                 );
@@ -130,6 +131,44 @@ class AccountStore:
                 ON email_codes(email, purpose, consumed_at);
                 """
             )
+
+            # 兼容旧数据库：补充 history_key 并回填已有账号
+            columns = {
+                row[1]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(accounts)"
+                )
+            }
+
+            if "history_key" not in columns:
+                self._conn.execute(
+                    """
+                    ALTER TABLE accounts
+                    ADD COLUMN history_key TEXT NOT NULL DEFAULT ''
+                    """
+                )
+
+            rows = self._conn.execute(
+                """
+                SELECT id, username
+                FROM accounts
+                WHERE history_key = ''
+                """
+            ).fetchall()
+
+            for row in rows:
+                self._conn.execute(
+                    """
+                    UPDATE accounts
+                    SET history_key = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        make_history_key(row["id"], row["username"]),
+                        row["id"],
+                    ),
+                )
+
             self._conn.commit()
 
     # --------------------------------------------------------
@@ -177,39 +216,110 @@ class AccountStore:
         now = int(time.time())
 
         with self._lock:
-            cursor = self._conn.execute(
-                """
-                INSERT INTO accounts (
-                    email,
-                    username,
-                    username_key,
-                    password_hash,
-                    password_salt,
-                    password_iterations,
-                    created_at
+            try:
+                cursor = self._conn.execute(
+                    """
+                    INSERT INTO accounts (
+                        email,
+                        username,
+                        username_key,
+                        password_hash,
+                        password_salt,
+                        password_iterations,
+                        created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        email,
+                        username,
+                        username_key,
+                        password_hash,
+                        password_salt,
+                        password_iterations,
+                        now,
+                    ),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    email,
+
+                account_id = cursor.lastrowid
+                history_key = make_history_key(
+                    account_id,
                     username,
-                    username_key,
-                    password_hash,
-                    password_salt,
-                    password_iterations,
-                    now,
-                ),
-            )
-            self._conn.commit()
-            account_id = cursor.lastrowid
+                )
+
+                self._conn.execute(
+                    """
+                    UPDATE accounts
+                    SET history_key = ?
+                    WHERE id = ?
+                    """,
+                    (history_key, account_id),
+                )
+
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
         return {
             "id": account_id,
             "email": email,
             "username": username,
+            "history_key": history_key,
             "created_at": now,
             "last_login_at": None,
         }
+
+    def find_account_by_id(self, account_id: int) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM accounts WHERE id = ?",
+                (account_id,),
+            ).fetchone()
+
+        return dict(row) if row else None
+
+    def update_username(
+        self,
+        account_id: int,
+        username: str,
+        username_key: str,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE accounts
+                SET username = ?, username_key = ?
+                WHERE id = ?
+                """,
+                (username, username_key, account_id),
+            )
+            self._conn.commit()
+
+    def update_password(
+        self,
+        account_id: int,
+        password_hash: str,
+        password_salt: str,
+        password_iterations: int,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE accounts
+                SET password_hash = ?,
+                    password_salt = ?,
+                    password_iterations = ?
+                WHERE id = ?
+                """,
+                (
+                    password_hash,
+                    password_salt,
+                    password_iterations,
+                    account_id,
+                ),
+            )
+            self._conn.commit()
 
     def update_last_login(self, account_id: int) -> None:
         with self._lock:

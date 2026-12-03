@@ -4,6 +4,7 @@
 #include "jsonl_parser.h"
 
 #include <QAbstractSocket>
+#include <QDialog>
 #include <QEvent>
 #include <QInputMethodEvent>
 #include <QJsonDocument>
@@ -13,6 +14,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTcpSocket>
@@ -108,6 +110,41 @@ void BackendController::bindUi(const BackendUiRefs &refs)
         &QPushButton::clicked,
         this,
         [this]() { onSendCodeClicked(); }
+    );
+
+    QObject::connect(
+        refs.profileButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onProfileClicked(); }
+    );
+
+    QObject::connect(
+        refs.logoutButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onLogoutClicked(); }
+    );
+
+    QObject::connect(
+        refs.profileSaveButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onSaveProfileClicked(); }
+    );
+
+    QObject::connect(
+        refs.profileChangePasswordButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onChangePasswordClicked(); }
+    );
+
+    QObject::connect(
+        refs.profileCloseButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onCloseProfileClicked(); }
     );
 
     QObject::connect(
@@ -369,6 +406,152 @@ void BackendController::sendAuthRequest(
 
     if (m_socket->state() == QAbstractSocket::UnconnectedState) {
         m_socket->connectToHost(m_host, m_port);
+    }
+}
+
+
+// ============================================================
+// 个人信息 / 切换账号
+// ============================================================
+
+void BackendController::onProfileClicked()
+{
+    if (!m_state.loggedIn ||
+        m_state.assistantActive ||
+        m_state.accountBusy) {
+
+        return;
+    }
+
+    if (m_socket->state() != QAbstractSocket::ConnectedState) {
+        setBackendUiUnauthenticated(m_ui, m_state);
+        setAuthStatus(
+            m_ui,
+            "与服务器的连接已断开，请重新登录"
+        );
+        return;
+    }
+
+    openProfileDialog(m_ui, m_state);
+}
+
+
+void BackendController::onLogoutClicked()
+{
+    if (!m_state.loggedIn ||
+        m_state.assistantActive ||
+        m_state.accountBusy) {
+
+        return;
+    }
+
+    if (m_socket->state() != QAbstractSocket::ConnectedState) {
+        setBackendUiUnauthenticated(m_ui, m_state);
+        setAuthStatus(
+            m_ui,
+            "与服务器的连接已断开，请重新登录"
+        );
+        return;
+    }
+
+    const auto answer = QMessageBox::question(
+        nullptr,
+        "切换账号",
+        "确定退出当前账号吗？"
+    );
+
+    if (answer != QMessageBox::Yes) {
+        return;
+    }
+
+    if (m_ui.profileDialog) {
+        m_ui.profileDialog->hide();
+    }
+
+    m_state.accountBusy = true;
+    setAccountControlsEnabled(m_ui, m_state);
+
+    QJsonObject request;
+
+    request.insert("type", "logout");
+
+    sendRequest(request);
+}
+
+
+void BackendController::onSaveProfileClicked()
+{
+    if (!m_state.loggedIn || m_state.accountBusy) {
+        return;
+    }
+
+    const QString username =
+        m_ui.profileUsernameInput->text().trimmed();
+
+    if (username.isEmpty()) {
+        if (m_ui.profileStatusLabel) {
+            m_ui.profileStatusLabel->setText("用户名不能为空");
+        }
+        return;
+    }
+
+    m_state.accountBusy = true;
+    setAccountControlsEnabled(m_ui, m_state);
+
+    if (m_ui.profileStatusLabel) {
+        m_ui.profileStatusLabel->setText("正在保存...");
+    }
+
+    QJsonObject request;
+
+    request.insert("type", "update_profile");
+    request.insert("username", username);
+
+    sendRequest(request);
+}
+
+
+void BackendController::onChangePasswordClicked()
+{
+    if (!m_state.loggedIn || m_state.accountBusy) {
+        return;
+    }
+
+    const QString oldPassword =
+        m_ui.profileOldPasswordInput->text();
+    const QString newPassword =
+        m_ui.profileNewPasswordInput->text();
+
+    if (oldPassword.isEmpty() || newPassword.isEmpty()) {
+        if (m_ui.profileStatusLabel) {
+            m_ui.profileStatusLabel->setText(
+                "请填写原密码和新密码"
+            );
+        }
+        return;
+    }
+
+    m_state.accountBusy = true;
+    setAccountControlsEnabled(m_ui, m_state);
+
+    if (m_ui.profileStatusLabel) {
+        m_ui.profileStatusLabel->setText("正在修改密码...");
+    }
+
+    QJsonObject request;
+
+    request.insert("type", "change_password");
+    request.insert("old_password", oldPassword);
+    request.insert("new_password", newPassword);
+
+    sendRequest(request);
+}
+
+
+void BackendController::onCloseProfileClicked()
+{
+    if (m_ui.profileDialog) {
+        m_ui.profileDialog->hide();
     }
 }
 

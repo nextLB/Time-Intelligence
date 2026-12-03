@@ -43,6 +43,12 @@ private:
     void onRegisterClicked();
     void onSendCodeClicked();
 
+    void onProfileClicked();
+    void onLogoutClicked();
+    void onSaveProfileClicked();
+    void onChangePasswordClicked();
+    void onCloseProfileClicked();
+
     void onNewConversationClicked();
     void onRefreshHistoryClicked();
     void onSaveConversationClicked();

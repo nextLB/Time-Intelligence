@@ -100,6 +100,12 @@ class AgentEngine:
         self.server_socket: socket.socket | None = None
         self.auth = self._build_auth_service()
 
+        # 账号在线占用：account_id -> connection_id
+        self.next_connection_id = 1
+        self.active_accounts: dict[int, int] = {}
+        self.connection_accounts: dict[int, int] = {}
+        self.account_lock = threading.Lock()
+
     # --------------------------------------------------------
     # 账号服务
     # --------------------------------------------------------
@@ -154,6 +160,46 @@ class AgentEngine:
             self.allocated.remove(user_id)
             self.sessions.pop(user_id, None)
             heapq.heappush(self.free_ids, user_id)
+
+    # --------------------------------------------------------
+    # 账号在线占用
+    # --------------------------------------------------------
+
+    def _allocate_connection_id(self) -> int:
+        with self.account_lock:
+            connection_id = self.next_connection_id
+            self.next_connection_id += 1
+            return connection_id
+
+    def _claim_account(
+        self,
+        account_id: int,
+        connection_id: int,
+    ) -> bool:
+        """占用的账号一次性只能被一条连接使用。"""
+        with self.account_lock:
+            if account_id in self.active_accounts:
+                return False
+
+            self.active_accounts[account_id] = connection_id
+            self.connection_accounts[connection_id] = account_id
+            return True
+
+    def _release_connection_account(
+        self,
+        connection_id: int,
+    ) -> None:
+        with self.account_lock:
+            account_id = self.connection_accounts.pop(
+                connection_id,
+                None,
+            )
+
+            if account_id is None:
+                return
+
+            if self.active_accounts.get(account_id) == connection_id:
+                del self.active_accounts[account_id]
 
     # --------------------------------------------------------
     # 服务生命周期
@@ -253,6 +299,7 @@ class AgentEngine:
         session = None
         account = None
         buffer = b""
+        connection_id = self._allocate_connection_id()
 
         try:
             while True:
@@ -290,6 +337,7 @@ class AgentEngine:
                             request,
                             account,
                             session,
+                            connection_id,
                         )
 
                     elif request_type == "login":
@@ -298,6 +346,30 @@ class AgentEngine:
                             request,
                             account,
                             session,
+                            connection_id,
+                        )
+
+                    elif request_type == "logout":
+                        self._handle_logout(
+                            conn,
+                            session,
+                            connection_id,
+                        )
+                        session = None
+                        account = None
+
+                    elif request_type == "update_profile":
+                        account = self._handle_update_profile(
+                            conn,
+                            request,
+                            account,
+                        )
+
+                    elif request_type == "change_password":
+                        self._handle_change_password(
+                            conn,
+                            request,
+                            account,
                         )
 
                     elif request_type == "connect":
@@ -360,19 +432,22 @@ class AgentEngine:
             logger.exception("处理客户端连接时发生异常")
 
         finally:
-            if session is not None:
-                user_id = session.user_id
-                session.save_current_conversation()
-                session.close()
-                self._release_id(user_id)
-                logger.info(
-                    f"user_id={user_id} 连接断开，ID 已回收"
-                )
-
             try:
-                conn.close()
-            except OSError:
-                pass
+                if session is not None:
+                    user_id = session.user_id
+                    session.save_current_conversation()
+                    session.close()
+                    self._release_id(user_id)
+                    logger.info(
+                        f"user_id={user_id} 连接断开，ID 已回收"
+                    )
+            finally:
+                self._release_connection_account(connection_id)
+
+                try:
+                    conn.close()
+                except OSError:
+                    pass
 
     # --------------------------------------------------------
     # 账号相关请求
@@ -450,6 +525,7 @@ class AgentEngine:
         request: dict,
         account: dict | None,
         session: UserSession | None,
+        connection_id: int,
     ) -> dict | None:
         if self._auth_unavailable(conn):
             return account
@@ -491,6 +567,20 @@ class AgentEngine:
             )
             return None
 
+        if not self._claim_account(
+            new_account["account_id"],
+            connection_id,
+        ):
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "code": "account_in_use",
+                    "message": "该账号已在其他窗口登录",
+                },
+            )
+            return None
+
         _send_event(
             conn,
             {
@@ -509,6 +599,7 @@ class AgentEngine:
         request: dict,
         account: dict | None,
         session: UserSession | None,
+        connection_id: int,
     ) -> dict | None:
         if self._auth_unavailable(conn):
             return account
@@ -548,6 +639,20 @@ class AgentEngine:
             )
             return None
 
+        if not self._claim_account(
+            new_account["account_id"],
+            connection_id,
+        ):
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "code": "account_in_use",
+                    "message": "该账号已在其他窗口登录",
+                },
+            )
+            return None
+
         _send_event(
             conn,
             {
@@ -559,6 +664,136 @@ class AgentEngine:
         )
 
         return new_account
+
+    def _handle_logout(
+        self,
+        conn: socket.socket,
+        session: UserSession | None,
+        connection_id: int,
+    ) -> None:
+        """退出登录：结束模型会话并释放账号占用。"""
+        if session is not None:
+            user_id = session.user_id
+            session.save_current_conversation()
+            session.close()
+            self._release_id(user_id)
+
+        self._release_connection_account(connection_id)
+
+        _send_event(
+            conn,
+            {
+                "type": "logged_out",
+            },
+        )
+
+    def _handle_update_profile(
+        self,
+        conn: socket.socket,
+        request: dict,
+        account: dict | None,
+    ) -> dict | None:
+        if self._auth_unavailable(conn):
+            return account
+
+        if account is None:
+            _send_event(
+                conn,
+                {
+                    "type": "profile_error",
+                    "message": "请先登录账号",
+                },
+            )
+            return account
+
+        try:
+            updated = self.auth.change_username(
+                account["account_id"],
+                request.get("username", ""),
+            )
+        except AuthError as exc:
+            _send_event(
+                conn,
+                {
+                    "type": "profile_error",
+                    "message": str(exc),
+                },
+            )
+            return account
+        except Exception:
+            logger.exception("更新个人信息失败")
+            _send_event(
+                conn,
+                {
+                    "type": "profile_error",
+                    "message": "更新失败，请稍后重试",
+                },
+            )
+            return account
+
+        _send_event(
+            conn,
+            {
+                "type": "profile_updated",
+                "account_id": updated["account_id"],
+                "email": updated["email"],
+                "username": updated["username"],
+            },
+        )
+
+        return updated
+
+    def _handle_change_password(
+        self,
+        conn: socket.socket,
+        request: dict,
+        account: dict | None,
+    ) -> None:
+        if self._auth_unavailable(conn):
+            return
+
+        if account is None:
+            _send_event(
+                conn,
+                {
+                    "type": "profile_error",
+                    "message": "请先登录账号",
+                },
+            )
+            return
+
+        try:
+            self.auth.change_password(
+                account["account_id"],
+                request.get("old_password", ""),
+                request.get("new_password", ""),
+            )
+        except AuthError as exc:
+            _send_event(
+                conn,
+                {
+                    "type": "profile_error",
+                    "message": str(exc),
+                },
+            )
+            return
+        except Exception:
+            logger.exception("修改密码失败")
+            _send_event(
+                conn,
+                {
+                    "type": "profile_error",
+                    "message": "修改密码失败，请稍后重试",
+                },
+            )
+            return
+
+        _send_event(
+            conn,
+            {
+                "type": "password_changed",
+            },
+        )
 
     def _handle_connect(
         self,

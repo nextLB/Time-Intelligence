@@ -6,6 +6,7 @@
 
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
 class QTextEdit;
@@ -20,6 +21,13 @@ struct BackendUiRefs {
     QLabel *userIdLabel = nullptr;
     QPlainTextEdit *messageInput = nullptr;
     QTextEdit *chatView = nullptr;
+
+    // 左侧历史会话栏
+    QPushButton *newConversationButton = nullptr;
+    QPushButton *refreshHistoryButton = nullptr;
+    QPushButton *saveConversationButton = nullptr;
+    QLabel *currentConversationLabel = nullptr;
+    QListWidget *conversationList = nullptr;
 };
 
 

@@ -11,6 +11,8 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QListWidgetItem>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTcpSocket>
@@ -87,6 +89,36 @@ void BackendController::bindUi(const BackendUiRefs &refs)
         [this]() { onSendClicked(); }
     );
 
+    QObject::connect(
+        refs.newConversationButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onNewConversationClicked(); }
+    );
+
+    QObject::connect(
+        refs.refreshHistoryButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onRefreshHistoryClicked(); }
+    );
+
+    QObject::connect(
+        refs.saveConversationButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onSaveConversationClicked(); }
+    );
+
+    QObject::connect(
+        refs.conversationList,
+        &QListWidget::itemClicked,
+        this,
+        [this](QListWidgetItem *item) {
+            onConversationSelected(item);
+        }
+    );
+
     // 拦截输入框按键：Enter 发送，Ctrl+Enter 换行
     refs.messageInput->installEventFilter(this);
 }
@@ -160,6 +192,11 @@ void BackendController::onConnectClicked()
         return;
     }
 
+    // 清空上一次连接的界面与历史状态，准备建立新会话
+    setBackendUiDisconnected(m_ui, m_state);
+    m_ui.chatView->clear();
+    m_ui.currentConversationLabel->setText("当前：连接中");
+
     m_state.skKey = skKey;
     m_socketFailureNotified = false;
 
@@ -182,8 +219,8 @@ void BackendController::onConnectClicked()
 
 void BackendController::onSendClicked()
 {
-    // 上一条回答仍在流式生成中，忽略本次发送（回车也会走到这里）
-    if (m_state.assistantActive) {
+    // 回答流式生成中或历史会话加载中，忽略本次发送
+    if (m_state.assistantActive || m_state.historyBusy) {
         return;
     }
 
@@ -243,6 +280,109 @@ void BackendController::onDisconnectClicked()
 
     m_ui.disconnectButton->setEnabled(false);
     m_ui.sendButton->setEnabled(false);
+}
+
+
+// ============================================================
+// 历史会话操作
+// ============================================================
+
+bool BackendController::canStartHistoryRequest() const
+{
+    return m_state.connected &&
+           m_socket->state() == QAbstractSocket::ConnectedState &&
+           !m_state.assistantActive &&
+           !m_state.historyBusy;
+}
+
+
+void BackendController::beginHistoryRequest(
+    const QJsonObject &request
+)
+{
+    m_state.historyBusy = true;
+
+    setHistoryControlsEnabled(m_ui, m_state);
+
+    m_ui.sendButton->setEnabled(false);
+
+    sendRequest(request);
+}
+
+
+void BackendController::onNewConversationClicked()
+{
+    if (!canStartHistoryRequest()) {
+        return;
+    }
+
+    QJsonObject request;
+
+    request.insert("type", "history_new");
+    request.insert("user_id", m_state.userId);
+    request.insert("sk-key", m_state.skKey);
+
+    beginHistoryRequest(request);
+}
+
+
+void BackendController::onRefreshHistoryClicked()
+{
+    if (!canStartHistoryRequest()) {
+        return;
+    }
+
+    QJsonObject request;
+
+    request.insert("type", "history_list");
+    request.insert("user_id", m_state.userId);
+    request.insert("sk-key", m_state.skKey);
+
+    beginHistoryRequest(request);
+}
+
+
+void BackendController::onSaveConversationClicked()
+{
+    if (!canStartHistoryRequest()) {
+        return;
+    }
+
+    QJsonObject request;
+
+    request.insert("type", "history_save");
+    request.insert("user_id", m_state.userId);
+    request.insert("sk-key", m_state.skKey);
+
+    beginHistoryRequest(request);
+}
+
+
+void BackendController::onConversationSelected(
+    QListWidgetItem *item
+)
+{
+    if (!item || !canStartHistoryRequest()) {
+        return;
+    }
+
+    const QString conversationId =
+        item->data(Qt::UserRole).toString();
+
+    if (conversationId.isEmpty() ||
+        conversationId == m_state.currentConversationId) {
+
+        return;
+    }
+
+    QJsonObject request;
+
+    request.insert("type", "history_load");
+    request.insert("user_id", m_state.userId);
+    request.insert("sk-key", m_state.skKey);
+    request.insert("conversation_id", conversationId);
+
+    beginHistoryRequest(request);
 }
 
 

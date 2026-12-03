@@ -11,6 +11,7 @@
 
 class QEvent;
 class QJsonObject;
+class QListWidgetItem;
 class QTcpSocket;
 
 
@@ -37,10 +38,18 @@ private:
     void onSendClicked();
     void onDisconnectClicked();
 
+    void onNewConversationClicked();
+    void onRefreshHistoryClicked();
+    void onSaveConversationClicked();
+    void onConversationSelected(QListWidgetItem *item);
+
     void onSocketConnected();
     void onReadyRead();
     void onSocketDisconnected();
     void onSocketError();
+
+    bool canStartHistoryRequest() const;
+    void beginHistoryRequest(const QJsonObject &request);
 
     void sendRequest(const QJsonObject &request);
 

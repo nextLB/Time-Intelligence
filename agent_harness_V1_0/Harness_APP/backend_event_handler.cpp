@@ -5,10 +5,14 @@
 
 #include <QColor>
 #include <QFont>
+#include <QFontMetrics>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QLabel>
+#include <QListWidget>
+#include <QListWidgetItem>
 #include <QPointer>
 #include <QPushButton>
 #include <QStringList>
@@ -308,6 +312,243 @@ static void insertMarkdown(
 
 
 // ============================================================
+// 历史会话列表与历史消息渲染
+// ============================================================
+
+static QListWidgetItem *findConversationItem(
+    QListWidget *list,
+    const QString &conversationId
+)
+{
+    if (!list || conversationId.isEmpty()) {
+        return nullptr;
+    }
+
+    for (int i = 0; i < list->count(); ++i) {
+        QListWidgetItem *item = list->item(i);
+
+        if (item->data(Qt::UserRole).toString() == conversationId) {
+            return item;
+        }
+    }
+
+    return nullptr;
+}
+
+
+static void updateConversationItem(
+    QListWidgetItem *item,
+    const QJsonObject &conversation
+)
+{
+    if (!item) {
+        return;
+    }
+
+    const QString title =
+        conversation.value("title").toString("新对话");
+    const QString updatedAt =
+        conversation.value("updated_at").toString();
+    const int messageCount =
+        conversation.value("message_count").toInt(0);
+
+    item->setText(title);
+
+    QString tooltip = title;
+
+    if (!updatedAt.isEmpty()) {
+        tooltip += QString("\n更新：%1").arg(updatedAt);
+    }
+
+    tooltip += QString("\n消息：%1 条").arg(messageCount);
+    item->setToolTip(tooltip);
+}
+
+
+static void populateConversationList(
+    const BackendUiRefs &ui,
+    const BackendState &state,
+    const QJsonArray &conversations
+)
+{
+    if (!ui.conversationList) {
+        return;
+    }
+
+    ui.conversationList->clear();
+
+    for (const QJsonValue &value : conversations) {
+        if (!value.isObject()) {
+            continue;
+        }
+
+        const QJsonObject conversation = value.toObject();
+        const QString conversationId =
+            conversation.value("conversation_id").toString();
+
+        if (conversationId.isEmpty()) {
+            continue;
+        }
+
+        auto *item = new QListWidgetItem(ui.conversationList);
+
+        item->setData(Qt::UserRole, conversationId);
+        updateConversationItem(item, conversation);
+    }
+
+    QListWidgetItem *current = findConversationItem(
+        ui.conversationList,
+        state.currentConversationId
+    );
+
+    if (current) {
+        ui.conversationList->setCurrentItem(current);
+        ui.conversationList->scrollToItem(current);
+    } else {
+        ui.conversationList->clearSelection();
+        ui.conversationList->setCurrentItem(nullptr);
+    }
+}
+
+
+static void upsertConversationItem(
+    const BackendUiRefs &ui,
+    const QJsonObject &conversation
+)
+{
+    if (!ui.conversationList) {
+        return;
+    }
+
+    const QString conversationId =
+        conversation.value("conversation_id").toString();
+
+    if (conversationId.isEmpty()) {
+        return;
+    }
+
+    QListWidgetItem *item = findConversationItem(
+        ui.conversationList,
+        conversationId
+    );
+
+    if (item) {
+        updateConversationItem(item, conversation);
+
+        const int row = ui.conversationList->row(item);
+
+        if (row > 0) {
+            item = ui.conversationList->takeItem(row);
+            ui.conversationList->insertItem(0, item);
+        }
+    } else {
+        item = new QListWidgetItem();
+        item->setData(Qt::UserRole, conversationId);
+        updateConversationItem(item, conversation);
+        ui.conversationList->insertItem(0, item);
+    }
+
+    ui.conversationList->setCurrentItem(item);
+    ui.conversationList->scrollToItem(item);
+}
+
+
+static void setCurrentConversationLabel(
+    const BackendUiRefs &ui,
+    const BackendState &state
+)
+{
+    if (!ui.currentConversationLabel) {
+        return;
+    }
+
+    if (!state.connected) {
+        ui.currentConversationLabel->setText("当前：未连接");
+        ui.currentConversationLabel->setToolTip(QString());
+        return;
+    }
+
+    const QString title = state.currentConversationTitle.isEmpty()
+        ? QStringLiteral("新对话")
+        : state.currentConversationTitle;
+
+    const QString fullText = QStringLiteral("当前：") + title;
+    const QString elided = ui.currentConversationLabel->fontMetrics()
+        .elidedText(fullText, Qt::ElideRight, 190);
+
+    ui.currentConversationLabel->setText(elided);
+    ui.currentConversationLabel->setToolTip(fullText);
+}
+
+
+static void resetAssistantRenderState(BackendState &state)
+{
+    if (state.renderTimer) {
+        state.renderTimer->stop();
+    }
+
+    state.renderDirty = false;
+    state.assistantActive = false;
+    state.assistantBlockPos = -1;
+    state.assistantText.clear();
+}
+
+
+static void renderHistoryMessages(
+    const BackendUiRefs &ui,
+    BackendState &state,
+    const QJsonArray &messages
+)
+{
+    if (!ui.chatView) {
+        return;
+    }
+
+    resetAssistantRenderState(state);
+    ui.chatView->clear();
+
+    for (const QJsonValue &value : messages) {
+        if (!value.isObject()) {
+            continue;
+        }
+
+        const QJsonObject message = value.toObject();
+        const QString role = message.value("role").toString();
+        const QString content = message.value("content").toString();
+
+        if (role == "user") {
+            appendChatUserMessage(ui, state, content);
+        } else if (role == "assistant") {
+            insertChatText(
+                ui.chatView,
+                QStringLiteral("助手"),
+                "#54CDB7",
+                QFont::Bold
+            );
+
+            insertChatText(
+                ui.chatView,
+                QStringLiteral("\n"),
+                "#E6EDF3",
+                QFont::Normal
+            );
+
+            QTextCursor cursor(ui.chatView->document());
+
+            cursor.movePosition(QTextCursor::End);
+            insertMarkdown(cursor, content);
+            cursor.insertText(QStringLiteral("\n\n"), QTextCharFormat());
+
+            ui.chatView->setTextCursor(cursor);
+        }
+    }
+
+    ui.chatView->moveCursor(QTextCursor::End);
+    ui.chatView->ensureCursorVisible();
+}
+
+
+// ============================================================
 // 助手消息：流式增量重绘
 // ============================================================
 
@@ -474,18 +715,15 @@ void setBackendUiDisconnected(
     BackendState &state
 )
 {
-    if (state.renderTimer) {
-        state.renderTimer->stop();
-    }
-    state.renderDirty = false;
+    resetAssistantRenderState(state);
 
     state.connected = false;
     state.userId = 0;
     state.skKey.clear();
     state.model.clear();
-    state.assistantActive = false;
-    state.assistantBlockPos = -1;
-    state.assistantText.clear();
+    state.currentConversationId.clear();
+    state.currentConversationTitle.clear();
+    state.historyBusy = false;
 
     if (ui.connectButton) {
         ui.connectButton->setEnabled(true);
@@ -501,6 +739,41 @@ void setBackendUiDisconnected(
 
     if (ui.userIdLabel) {
         ui.userIdLabel->setText("未连接");
+    }
+
+    if (ui.conversationList) {
+        ui.conversationList->clear();
+    }
+
+    setCurrentConversationLabel(ui, state);
+    setHistoryControlsEnabled(ui, state);
+}
+
+
+void setHistoryControlsEnabled(
+    const BackendUiRefs &ui,
+    const BackendState &state
+)
+{
+    const bool enabled =
+        state.connected &&
+        !state.assistantActive &&
+        !state.historyBusy;
+
+    if (ui.newConversationButton) {
+        ui.newConversationButton->setEnabled(enabled);
+    }
+
+    if (ui.refreshHistoryButton) {
+        ui.refreshHistoryButton->setEnabled(enabled);
+    }
+
+    if (ui.saveConversationButton) {
+        ui.saveConversationButton->setEnabled(enabled);
+    }
+
+    if (ui.conversationList) {
+        ui.conversationList->setEnabled(enabled);
     }
 }
 
@@ -607,6 +880,11 @@ void handleBackendEvent(
         state.connected = true;
         state.userId = event.value("user_id").toInt(0);
         state.model = event.value("model").toString();
+        state.historyBusy = false;
+        state.currentConversationId =
+            event.value("conversation_id").toString();
+        state.currentConversationTitle =
+            event.value("title").toString("新对话");
 
         if (ui.connectButton) {
             ui.connectButton->setEnabled(false);
@@ -627,6 +905,9 @@ void handleBackendEvent(
                     .arg(state.model)
             );
         }
+
+        setCurrentConversationLabel(ui, state);
+        setHistoryControlsEnabled(ui, state);
 
         appendChatNotice(
             ui,
@@ -683,6 +964,7 @@ void handleBackendEvent(
         }
 
         beginAssistant(ui.chatView, state);
+        setHistoryControlsEnabled(ui, state);
     }
 
     // --------------------------------------------------------
@@ -721,6 +1003,7 @@ void handleBackendEvent(
         renderAssistant(ui.chatView, state);
 
         finalizeAssistant(ui.chatView, state);
+        setHistoryControlsEnabled(ui, state);
 
         if (state.connected && ui.sendButton) {
             ui.sendButton->setEnabled(true);
@@ -732,11 +1015,15 @@ void handleBackendEvent(
     // --------------------------------------------------------
 
     else if (eventType == "error") {
+        state.historyBusy = false;
+
         appendChatError(
             ui.chatView,
             state,
             event.value("message").toString()
         );
+
+        setHistoryControlsEnabled(ui, state);
 
         if (state.connected && ui.sendButton) {
             ui.sendButton->setEnabled(true);
@@ -744,7 +1031,140 @@ void handleBackendEvent(
     }
 
     // --------------------------------------------------------
-    // 8. 其他暂未处理的事件
+    // 8. 历史会话列表
+    // --------------------------------------------------------
+
+    else if (eventType == "history_list_result") {
+        state.historyBusy = false;
+
+        populateConversationList(
+            ui,
+            state,
+            event.value("conversations").toArray()
+        );
+
+        setCurrentConversationLabel(ui, state);
+        setHistoryControlsEnabled(ui, state);
+
+        if (state.connected && !state.assistantActive && ui.sendButton) {
+            ui.sendButton->setEnabled(true);
+        }
+    }
+
+    // --------------------------------------------------------
+    // 9. 历史会话载入 / 新建完成
+    // --------------------------------------------------------
+
+    else if (eventType == "history_loaded") {
+        state.historyBusy = false;
+        state.currentConversationId =
+            event.value("conversation_id").toString();
+        state.currentConversationTitle =
+            event.value("title").toString("新对话");
+
+        renderHistoryMessages(
+            ui,
+            state,
+            event.value("messages").toArray()
+        );
+
+        if (ui.conversationList) {
+            QListWidgetItem *item = findConversationItem(
+                ui.conversationList,
+                state.currentConversationId
+            );
+
+            if (item) {
+                ui.conversationList->setCurrentItem(item);
+                ui.conversationList->scrollToItem(item);
+            } else {
+                ui.conversationList->clearSelection();
+                ui.conversationList->setCurrentItem(nullptr);
+            }
+        }
+
+        setCurrentConversationLabel(ui, state);
+        setHistoryControlsEnabled(ui, state);
+
+        if (state.connected && ui.sendButton) {
+            ui.sendButton->setEnabled(true);
+        }
+    }
+
+    // --------------------------------------------------------
+    // 10. 历史会话保存完成
+    // --------------------------------------------------------
+
+    else if (eventType == "history_saved") {
+        const QJsonObject conversation =
+            event.value("conversation").toObject();
+
+        state.historyBusy = false;
+
+        if (!conversation.isEmpty()) {
+            upsertConversationItem(ui, conversation);
+
+            const QString conversationId =
+                conversation.value("conversation_id").toString();
+            const QString title =
+                conversation.value("title").toString();
+
+            if (!conversationId.isEmpty()) {
+                state.currentConversationId = conversationId;
+            }
+
+            if (!title.isEmpty()) {
+                state.currentConversationTitle = title;
+            }
+        }
+
+        setCurrentConversationLabel(ui, state);
+        setHistoryControlsEnabled(ui, state);
+
+        if (state.connected && !state.assistantActive && ui.sendButton) {
+            ui.sendButton->setEnabled(true);
+        }
+    }
+
+    // --------------------------------------------------------
+    // 11. 历史会话操作失败
+    // --------------------------------------------------------
+
+    else if (eventType == "history_error") {
+        state.historyBusy = false;
+
+        appendChatNotice(
+            ui,
+            state,
+            "历史会话：" + event.value("message").toString(),
+            "#FF6B7A"
+        );
+
+        // 加载失败时把列表选中项恢复到当前会话
+        if (ui.conversationList) {
+            QListWidgetItem *current = findConversationItem(
+                ui.conversationList,
+                state.currentConversationId
+            );
+
+            if (current) {
+                ui.conversationList->setCurrentItem(current);
+                ui.conversationList->scrollToItem(current);
+            } else {
+                ui.conversationList->clearSelection();
+                ui.conversationList->setCurrentItem(nullptr);
+            }
+        }
+
+        setHistoryControlsEnabled(ui, state);
+
+        if (state.connected && !state.assistantActive && ui.sendButton) {
+            ui.sendButton->setEnabled(true);
+        }
+    }
+
+    // --------------------------------------------------------
+    // 12. 其他暂未处理的事件
     // --------------------------------------------------------
 
     else {

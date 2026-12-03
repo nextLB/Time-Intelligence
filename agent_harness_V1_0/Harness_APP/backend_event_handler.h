@@ -27,6 +27,11 @@ struct BackendState {
     // 流式渲染节流：合并高频 delta，降低全量重绘开销
     QTimer *renderTimer = nullptr;
     bool renderDirty = false;
+
+    // 历史会话状态
+    QString currentConversationId;
+    QString currentConversationTitle;
+    bool historyBusy = false;
 };
 
 
@@ -34,6 +39,13 @@ struct BackendState {
 void setBackendUiDisconnected(
     const BackendUiRefs &ui,
     BackendState &state
+);
+
+
+// 根据连接 / 流式 / 历史加载状态更新历史会话控件
+void setHistoryControlsEnabled(
+    const BackendUiRefs &ui,
+    const BackendState &state
 );
 
 

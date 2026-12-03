@@ -2,9 +2,10 @@
 
 职责：
 1. 监听 TCP 端口，等待桌面 App 连接；
-2. 处理 connect / chat / disconnect 协议；
+2. 处理 connect / chat / disconnect / history_* 协议；
 3. 为每个连接分配自增的 user_id，断开后回收复用；
-4. 使用 LangChain ChatOpenAI 完成流式推理。
+4. 使用 LangChain ChatOpenAI 完成流式推理；
+5. 支持按 user_id 保存与加载历史会话。
 
 通信协议与 agent_harness/Agent 保持一致：
     - 换行分隔的 ASCII-only JSONL；
@@ -239,6 +240,34 @@ class AgentEngine:
                     elif request_type == "chat":
                         self._handle_chat(conn, request, session)
 
+                    elif request_type == "history_list":
+                        self._handle_history_list(
+                            conn,
+                            request,
+                            session,
+                        )
+
+                    elif request_type == "history_load":
+                        self._handle_history_load(
+                            conn,
+                            request,
+                            session,
+                        )
+
+                    elif request_type == "history_new":
+                        self._handle_history_new(
+                            conn,
+                            request,
+                            session,
+                        )
+
+                    elif request_type == "history_save":
+                        self._handle_history_save(
+                            conn,
+                            request,
+                            session,
+                        )
+
                     elif request_type == "disconnect":
                         if self._handle_disconnect(conn, session):
                             session = None
@@ -266,6 +295,7 @@ class AgentEngine:
         finally:
             if session is not None:
                 user_id = session.user_id
+                session.save_current_conversation()
                 session.close()
                 self._release_id(user_id)
                 logger.info(
@@ -351,8 +381,25 @@ class AgentEngine:
                 "type": "connected",
                 "user_id": user_id,
                 "model": model,
+                "conversation_id": new_session.conversation_id,
+                "title": new_session.conversation_title,
             },
         )
+
+        try:
+            conversations = new_session.list_history()
+            new_session.send({
+                "type": "history_list_result",
+                "conversations": conversations,
+            })
+        except Exception:
+            logger.exception(
+                f"user_id={user_id} 读取历史会话列表失败"
+            )
+            new_session.send({
+                "type": "history_error",
+                "message": "读取历史会话列表失败",
+            })
 
         return new_session
 
@@ -401,6 +448,187 @@ class AgentEngine:
 
         session.handle_chat(text.strip())
 
+    # --------------------------------------------------------
+    # 历史会话请求
+    # --------------------------------------------------------
+
+    def _check_identity(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> bool:
+        """校验会话与身份，失败时发送错误事件。"""
+        if session is None:
+            _send_event(
+                conn,
+                {
+                    "type": "error",
+                    "message": "尚未建立连接",
+                },
+            )
+            return False
+
+        user_id = request.get("user_id")
+        sk_key = request.get("sk-key")
+
+        if user_id != session.user_id or sk_key != session.sk_key:
+            session.send({
+                "type": "error",
+                "message": "身份校验失败",
+            })
+            return False
+
+        return True
+
+    def _handle_history_list(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> None:
+        if not self._check_identity(conn, request, session):
+            return
+
+        try:
+            conversations = session.list_history()
+        except Exception:
+            logger.exception(
+                f"user_id={session.user_id} 读取历史列表失败"
+            )
+            session.send({
+                "type": "history_error",
+                "message": "读取历史会话列表失败",
+            })
+            return
+
+        session.send({
+            "type": "history_list_result",
+            "conversations": conversations,
+        })
+
+    def _handle_history_load(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> None:
+        if not self._check_identity(conn, request, session):
+            return
+
+        conversation_id = request.get("conversation_id")
+
+        if (
+            not isinstance(conversation_id, str)
+            or not conversation_id.strip()
+        ):
+            session.send({
+                "type": "history_error",
+                "message": "conversation_id 为空",
+            })
+            return
+
+        conversation_id = conversation_id.strip()
+
+        try:
+            payload = session.load_conversation(conversation_id)
+        except Exception as exc:
+            logger.exception(
+                f"user_id={session.user_id} 加载会话失败："
+                f"{conversation_id}"
+            )
+            session.send({
+                "type": "history_error",
+                "message": str(exc),
+            })
+            return
+
+        logger.info(
+            f"user_id={session.user_id} 已加载会话 "
+            f"{conversation_id}"
+        )
+
+        session.send({
+            "type": "history_loaded",
+            **payload,
+        })
+
+    def _handle_history_new(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> None:
+        if not self._check_identity(conn, request, session):
+            return
+
+        try:
+            payload = session.new_conversation()
+        except Exception as exc:
+            logger.exception(
+                f"user_id={session.user_id} 新建会话失败"
+            )
+            session.send({
+                "type": "history_error",
+                "message": str(exc),
+            })
+            return
+
+        logger.info(
+            f"user_id={session.user_id} 已新建会话 "
+            f"{payload.get('conversation_id')}"
+        )
+
+        session.send({
+            "type": "history_loaded",
+            **payload,
+        })
+
+    def _handle_history_save(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> None:
+        if not self._check_identity(conn, request, session):
+            return
+
+        if session.history_store is None:
+            session.send({
+                "type": "history_error",
+                "message": "历史会话功能未启用",
+            })
+            return
+
+        summary = session.conversation_summary()
+
+        if summary.get("message_count", 0) <= 0:
+            session.send({
+                "type": "history_error",
+                "message": "当前对话为空，暂无可保存内容",
+            })
+            return
+
+        try:
+            session.save_current_conversation(
+                strict=True,
+                force=True,
+            )
+        except Exception as exc:
+            logger.exception(
+                f"user_id={session.user_id} 手动保存会话失败"
+            )
+            session.send({
+                "type": "history_error",
+                "message": str(exc),
+            })
+            return
+
+        session.send({
+            "type": "history_saved",
+            "conversation": session.conversation_summary(),
+        })
+
     def _handle_disconnect(
         self,
         conn: socket.socket,
@@ -420,6 +648,7 @@ class AgentEngine:
             },
         )
 
+        session.save_current_conversation()
         session.close()
         self._release_id(user_id)
 

@@ -132,6 +132,92 @@ void applyDarkTheme(QApplication &app)
             background-color: transparent;
         }
 
+        QWidget#historyPanel {
+            background-color: #111923;
+            border: 1px solid #273442;
+            border-radius: 14px;
+        }
+
+        QLabel#historyTitleLabel {
+            color: #E6EDF3;
+            background-color: transparent;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        QPushButton#newConversationButton {
+            color: #071411;
+            background-color: #54CDB7;
+            border: none;
+            border-radius: 8px;
+            padding: 6px 12px;
+            font-weight: 600;
+        }
+
+        QPushButton#newConversationButton:hover {
+            background-color: #69D8C4;
+        }
+
+        QPushButton#newConversationButton:disabled {
+            color: #718078;
+            background-color: #293B3A;
+        }
+
+        QPushButton#refreshHistoryButton,
+        QPushButton#saveConversationButton {
+            color: #DCE5EE;
+            background-color: #1A2632;
+            border: 1px solid #344454;
+            border-radius: 8px;
+            padding: 4px 10px;
+        }
+
+        QPushButton#refreshHistoryButton:hover,
+        QPushButton#saveConversationButton:hover {
+            background-color: #223142;
+        }
+
+        QPushButton#refreshHistoryButton:disabled,
+        QPushButton#saveConversationButton:disabled {
+            color: #718078;
+            background-color: #17212C;
+        }
+
+        QLabel#currentConversationLabel {
+            color: #69D8C4;
+            background-color: transparent;
+            font-size: 12px;
+        }
+
+        QListWidget#conversationList {
+            color: #DCE5EE;
+            background-color: transparent;
+            border: none;
+            outline: none;
+            font-size: 13px;
+        }
+
+        QListWidget#conversationList::item {
+            background-color: transparent;
+            border: 1px solid transparent;
+            border-radius: 8px;
+            padding: 8px 10px;
+            margin: 2px 0;
+        }
+
+        QListWidget#conversationList::item:hover {
+            background-color: #17212C;
+        }
+
+        QListWidget#conversationList::item:selected {
+            color: #071411;
+            background-color: #54CDB7;
+        }
+
+        QListWidget#conversationList:disabled {
+            color: #5D6B78;
+        }
+
         QWidget#homeCanvas {
             background: qlineargradient(
                 x1: 0, y1: 0, x2: 1, y2: 1,

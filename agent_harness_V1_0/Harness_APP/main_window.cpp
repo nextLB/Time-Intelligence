@@ -1,9 +1,11 @@
 
 #include "main_window.h"
 
+#include <QAbstractItemView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSizePolicy>
@@ -132,10 +134,115 @@ MainWindow::MainWindow(QWidget *parent)
 
 
     // --------------------------------------------------------
-    // 3. 对话区域
+    // 3. 主区域：左侧历史栏 + 右侧对话区
     // --------------------------------------------------------
 
-    auto *homeCanvas = new QWidget(rootSurface);
+    auto *mainArea = new QWidget(rootSurface);
+
+    mainArea->setObjectName("mainArea");
+    mainArea->setAttribute(Qt::WA_StyledBackground, true);
+
+    auto *mainLayout = new QHBoxLayout(mainArea);
+
+    mainLayout->setContentsMargins(0, 0, 0, 0);
+    mainLayout->setSpacing(12);
+
+
+    // --------------------------------------------------------
+    // 3.1 左侧历史会话栏
+    // --------------------------------------------------------
+
+    auto *historyPanel = new QWidget(mainArea);
+
+    historyPanel->setObjectName("historyPanel");
+    historyPanel->setAttribute(Qt::WA_StyledBackground, true);
+    historyPanel->setFixedWidth(240);
+
+    auto *historyLayout = new QVBoxLayout(historyPanel);
+
+    historyLayout->setContentsMargins(10, 12, 10, 12);
+    historyLayout->setSpacing(8);
+
+    auto *historyTitleLabel = new QLabel(
+        "历史对话",
+        historyPanel
+    );
+
+    historyTitleLabel->setObjectName("historyTitleLabel");
+
+    auto *newConversationButton = new QPushButton(
+        "＋ 新建对话",
+        historyPanel
+    );
+
+    newConversationButton->setObjectName("newConversationButton");
+    newConversationButton->setFixedHeight(36);
+    newConversationButton->setCursor(Qt::PointingHandCursor);
+    newConversationButton->setEnabled(false);
+
+    auto *historyButtonRow = new QHBoxLayout();
+
+    historyButtonRow->setSpacing(8);
+
+    auto *refreshHistoryButton = new QPushButton(
+        "刷新",
+        historyPanel
+    );
+
+    refreshHistoryButton->setObjectName("refreshHistoryButton");
+    refreshHistoryButton->setFixedHeight(30);
+    refreshHistoryButton->setCursor(Qt::PointingHandCursor);
+    refreshHistoryButton->setEnabled(false);
+
+    auto *saveConversationButton = new QPushButton(
+        "保存",
+        historyPanel
+    );
+
+    saveConversationButton->setObjectName("saveConversationButton");
+    saveConversationButton->setFixedHeight(30);
+    saveConversationButton->setCursor(Qt::PointingHandCursor);
+    saveConversationButton->setEnabled(false);
+
+    historyButtonRow->addWidget(refreshHistoryButton);
+    historyButtonRow->addWidget(saveConversationButton);
+
+    auto *currentConversationLabel = new QLabel(
+        "当前：未连接",
+        historyPanel
+    );
+
+    currentConversationLabel->setObjectName(
+        "currentConversationLabel"
+    );
+    currentConversationLabel->setWordWrap(false);
+
+    auto *conversationList = new QListWidget(historyPanel);
+
+    conversationList->setObjectName("conversationList");
+    conversationList->setSelectionMode(
+        QAbstractItemView::SingleSelection
+    );
+    conversationList->setHorizontalScrollBarPolicy(
+        Qt::ScrollBarAlwaysOff
+    );
+    conversationList->setWordWrap(true);
+    conversationList->setEnabled(false);
+
+    historyLayout->addWidget(historyTitleLabel);
+    historyLayout->addWidget(newConversationButton);
+    historyLayout->addLayout(historyButtonRow);
+    historyLayout->addWidget(currentConversationLabel);
+    historyLayout->addWidget(conversationList, 1);
+
+    mainLayout->addWidget(historyPanel);
+
+
+    // --------------------------------------------------------
+    // 4. 对话区域
+    // --------------------------------------------------------
+
+    auto *homeCanvas = new QWidget(mainArea);
 
     homeCanvas->setObjectName("homeCanvas");
     homeCanvas->setAttribute(Qt::WA_StyledBackground, true);
@@ -213,14 +320,16 @@ MainWindow::MainWindow(QWidget *parent)
     homeLayout->addLayout(composerRow);
     homeLayout->setStretch(0, 1);
 
-    rootLayout->addWidget(homeCanvas);
+    mainLayout->addWidget(homeCanvas, 1);
+
+    rootLayout->addWidget(mainArea);
     rootLayout->setStretch(2, 1);
 
     setCentralWidget(rootSurface);
 
 
     // --------------------------------------------------------
-    // 4. 保存控件引用
+    // 5. 保存控件引用
     // --------------------------------------------------------
 
     m_ui.skKeyInput = skKeyInput;
@@ -230,6 +339,12 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui.userIdLabel = userIdLabel;
     m_ui.messageInput = messageInput;
     m_ui.chatView = chatView;
+
+    m_ui.newConversationButton = newConversationButton;
+    m_ui.refreshHistoryButton = refreshHistoryButton;
+    m_ui.saveConversationButton = saveConversationButton;
+    m_ui.currentConversationLabel = currentConversationLabel;
+    m_ui.conversationList = conversationList;
 }
 
 

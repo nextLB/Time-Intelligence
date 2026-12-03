@@ -51,11 +51,11 @@ SYSTEM_PROMPT = (
 # RAG / 向量库配置（与 RAG/build_RAG.py 保持一致）
 # ============================================================
 
-RAG_MODEL_CACHE_DIR = Path(r"D:\LB\Datasets\RAG\Models")
+RAG_MODEL_CACHE_DIR = Path(r"D:\Agent\Datasets\RAG\Models")
 
 RAG_EMBED_MODEL_NAME = "BAAI/bge-small-zh-v1.5"
 
-RAG_CHROMA_DIR = Path(r"D:\LB\Datasets\RAG\chroma_db")
+RAG_CHROMA_DIR = Path(r"D:\Agent\Datasets\RAG\chroma_db")
 
 RAG_COLLECTION_NAME = "rag_docs"
 
@@ -80,3 +80,15 @@ TOOL_CALLING_ENABLED = True
 
 # 单轮对话内允许的最大工具调用轮数，防止模型反复调用死循环
 MAX_TOOL_ROUNDS = 10
+
+
+# ============================================================
+# 历史会话存储配置
+# ============================================================
+
+# 是否启用历史会话保存（关闭后只在内存中保留当前对话）
+HISTORY_ENABLED = True
+
+# 历史会话根目录；每个用户 id 使用子目录 id_{user_id}
+# 例如 user_id=1 时会话保存在 HISTORY_ROOT_DIR / "id_1"
+HISTORY_ROOT_DIR = Path(r"D:\Agent\Datasets\User_History_Sessions")

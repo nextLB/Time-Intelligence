@@ -58,6 +58,67 @@ static void insertChatText(
 }
 
 
+static QString usageLineText(const QJsonObject &usage)
+{
+    const int promptTokens =
+        usage.value("prompt_tokens").toInt(0);
+    const int completionTokens =
+        usage.value("completion_tokens").toInt(0);
+    const int totalTokens =
+        usage.value("total_tokens").toInt(0);
+
+    if (promptTokens <= 0 &&
+        completionTokens <= 0 &&
+        totalTokens <= 0) {
+        return QString();
+    }
+
+    return QStringLiteral("输入 %1 · 输出 %2 · 合计 %3 tokens")
+        .arg(promptTokens)
+        .arg(completionTokens)
+        .arg(totalTokens);
+}
+
+
+static void insertUsageLine(
+    QTextCursor &cursor,
+    const QJsonObject &usage
+)
+{
+    const QString text = usageLineText(usage);
+
+    if (text.isEmpty()) {
+        return;
+    }
+
+    QTextCharFormat format;
+
+    format.setForeground(QColor("#7C8B9A"));
+    format.setFontPointSize(9);
+
+    cursor.insertText(text, format);
+}
+
+
+static void appendUsageLine(
+    QTextEdit *chatView,
+    const QJsonObject &usage
+)
+{
+    if (!chatView) {
+        return;
+    }
+
+    QTextCursor cursor(chatView->document());
+
+    cursor.movePosition(QTextCursor::End);
+    insertUsageLine(cursor, usage);
+
+    chatView->setTextCursor(cursor);
+    chatView->ensureCursorVisible();
+}
+
+
 // ============================================================
 // 轻量 Markdown 渲染
 //   支持：**粗体** / *斜体* / `行内代码` / ~~删除线~~
@@ -540,6 +601,18 @@ static void renderHistoryMessages(
 
             cursor.movePosition(QTextCursor::End);
             insertMarkdown(cursor, content);
+
+            const QJsonObject usage =
+                message.value("usage").toObject();
+
+            if (!usageLineText(usage).isEmpty()) {
+                cursor.insertText(
+                    QStringLiteral("\n"),
+                    QTextCharFormat()
+                );
+                insertUsageLine(cursor, usage);
+            }
+
             cursor.insertText(QStringLiteral("\n\n"), QTextCharFormat());
 
             ui.chatView->setTextCursor(cursor);
@@ -1416,6 +1489,10 @@ void handleBackendEvent(
         renderAssistant(ui.chatView, state);
 
         finalizeAssistant(ui.chatView, state);
+        appendUsageLine(
+            ui.chatView,
+            event.value("usage").toObject()
+        );
         setHistoryControlsEnabled(ui, state);
         setAccountControlsEnabled(ui, state);
 

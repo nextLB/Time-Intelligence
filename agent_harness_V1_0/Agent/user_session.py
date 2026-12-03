@@ -174,6 +174,36 @@ class UserSession:
             )
         )
 
+    @staticmethod
+    def _usage_from_message(message: AIMessage) -> dict | None:
+        """从助手消息中取出本轮 token 用量，有效时才返回。"""
+        usage = getattr(message, "additional_kwargs", {}).get("usage")
+
+        if not isinstance(usage, dict):
+            return None
+
+        try:
+            prompt_tokens = int(usage.get("prompt_tokens") or 0)
+            completion_tokens = int(
+                usage.get("completion_tokens") or 0
+            )
+            total_tokens = int(usage.get("total_tokens") or 0)
+        except (TypeError, ValueError):
+            return None
+
+        if (
+            prompt_tokens <= 0
+            and completion_tokens <= 0
+            and total_tokens <= 0
+        ):
+            return None
+
+        return {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+        }
+
     def _display_records(self) -> list[dict]:
         """把内存消息转成可持久化、可下发的简单记录。"""
         records: list[dict] = []
@@ -185,10 +215,17 @@ class UserSession:
                     "content": message.content,
                 })
             elif isinstance(message, AIMessage):
-                records.append({
+                record = {
                     "role": "assistant",
                     "content": message.content,
-                })
+                }
+
+                usage = self._usage_from_message(message)
+
+                if usage is not None:
+                    record["usage"] = usage
+
+                records.append(record)
 
         return records
 
@@ -203,7 +240,17 @@ class UserSession:
             if role == "user":
                 messages.append(HumanMessage(content=content))
             elif role == "assistant":
-                messages.append(AIMessage(content=content))
+                usage = record.get("usage")
+
+                if isinstance(usage, dict):
+                    messages.append(
+                        AIMessage(
+                            content=content,
+                            additional_kwargs={"usage": usage},
+                        )
+                    )
+                else:
+                    messages.append(AIMessage(content=content))
             else:
                 logger.warning(
                     f"user_id={self.user_id} "
@@ -404,7 +451,10 @@ class UserSession:
     ) -> None:
         """写入最终回答、记录日志并推送 response_done。"""
         self.messages.append(
-            AIMessage(content=answer_text)
+            AIMessage(
+                content=answer_text,
+                additional_kwargs={"usage": dict(total_usage)},
+            )
         )
 
         saved = False

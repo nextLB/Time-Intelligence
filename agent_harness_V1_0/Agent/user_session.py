@@ -5,6 +5,7 @@ import logging
 import socket
 import threading
 from datetime import datetime
+from typing import Annotated, TypedDict
 
 from langchain_core.messages import (
     AIMessage,
@@ -14,6 +15,8 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_openai import ChatOpenAI
+from langgraph.graph import END, StateGraph
+from langgraph.graph.message import add_messages
 
 from config import (
     BASE_URL,
@@ -34,6 +37,14 @@ from tools import get_default_registry
 
 
 logger = logging.getLogger("agent_engine")
+
+
+class AgentState(TypedDict):
+    """LangGraph 单 Agent ReAct 状态。"""
+
+    messages: Annotated[list[BaseMessage], add_messages]
+    tool_rounds: int
+    error: str | None
 
 
 def _send_event(conn: socket.socket, event: dict) -> None:
@@ -106,6 +117,9 @@ class UserSession:
             if tool_list
             else self.llm
         )
+
+        # LangGraph：编译一次，后续每轮对话复用
+        self.app = self._build_agent_graph()
 
         # 历史会话：每个账号一个磁盘目录，只保留当前会话在内存
         self.history_store = (
@@ -384,13 +398,11 @@ class UserSession:
 
     def _finalize_answer(
         self,
-        turn_parts: list[str],
+        answer_text: str,
         total_usage: dict,
         served_model,
     ) -> None:
-        """无工具调用：写入最终回答、记录日志并推送 response_done。"""
-        answer_text = "".join(turn_parts)
-
+        """写入最终回答、记录日志并推送 response_done。"""
         self.messages.append(
             AIMessage(content=answer_text)
         )
@@ -427,19 +439,46 @@ class UserSession:
                 "message": "本轮回答已生成，但历史会话保存失败",
             })
 
-    def _execute_tool_calls(
-        self,
-        llm_messages: list[BaseMessage],
-        gathered: BaseMessage,
-        tool_calls: list[dict],
-    ) -> None:
-        """有工具调用：把助手请求与工具执行结果回填到本轮上下文。"""
-        llm_messages.append(
-            AIMessage(
-                content=gathered.content or "",
-                tool_calls=tool_calls,
-            )
+    # --------------------------------------------------------
+    # LangGraph 单 Agent 工作流
+    # --------------------------------------------------------
+
+    def _build_agent_graph(self):
+        """构建并编译单 Agent ReAct 状态图，供后续会话复用。"""
+        builder = StateGraph(AgentState)
+
+        builder.add_node("agent", self._call_model_node)
+        builder.add_node("tools", self._tool_node)
+        builder.add_node("too_many_tools", self._too_many_tools_node)
+
+        builder.set_entry_point("agent")
+
+        builder.add_conditional_edges(
+            "agent",
+            self._route_after_agent,
+            {
+                "tools": "tools",
+                "too_many_tools": "too_many_tools",
+                END: END,
+            },
         )
+
+        builder.add_edge("tools", "agent")
+        builder.add_edge("too_many_tools", END)
+
+        return builder.compile()
+
+    def _call_model_node(self, state: AgentState) -> dict:
+        """节点：调用模型，返回一条 AIMessage。"""
+        response = self.llm_with_tools.invoke(state["messages"])
+        return {"messages": [response]}
+
+    def _tool_node(self, state: AgentState) -> dict:
+        """节点：执行本轮全部工具调用，并把结果回填为 ToolMessage。"""
+        last_message = state["messages"][-1]
+        tool_calls = getattr(last_message, "tool_calls", None) or []
+
+        tool_messages: list[ToolMessage] = []
 
         # 依次执行工具，并把结果作为 ToolMessage 回填
         for call in tool_calls:
@@ -463,12 +502,41 @@ class UserSession:
                 f"result={result_text!r}"
             )
 
-            llm_messages.append(
+            tool_messages.append(
                 ToolMessage(
                     content=result_text,
                     tool_call_id=call_id,
                 )
             )
+
+        return {
+            "messages": tool_messages,
+            "tool_rounds": int(state.get("tool_rounds", 0)) + 1,
+        }
+
+    def _route_after_agent(self, state: AgentState) -> str:
+        """条件路由：无工具调用则结束；超过轮数则终止；否则执行工具。"""
+        last_message = state["messages"][-1]
+        tool_calls = getattr(last_message, "tool_calls", None) or []
+
+        if not tool_calls:
+            return END
+
+        if int(state.get("tool_rounds", 0)) >= MAX_TOOL_ROUNDS:
+            return "too_many_tools"
+
+        return "tools"
+
+    def _too_many_tools_node(self, state: AgentState) -> dict:
+        """节点：工具调用轮数超限，写入错误状态并结束。"""
+        logger.warning(
+            f"user_id={self.user_id} 工具调用轮数超限，"
+            f"tool_rounds={state.get('tool_rounds', 0)}"
+        )
+
+        return {
+            "error": "工具调用轮数超限，已终止本轮",
+        }
 
     def handle_chat(self, text: str) -> None:
         """执行一轮推理：支持按需调用工具，流式推送最终回答。"""
@@ -489,10 +557,10 @@ class UserSession:
         # 构造本轮实际送给模型的上下文：
         # 参考资料作为临时 SystemMessage 插在当前问题之前，
         # 只用于本次推理，不写入永久历史
-        llm_messages = list(self.messages)
+        input_messages = list(self.messages)
         if rag_context:
-            llm_messages.insert(
-                len(llm_messages) - 1,
+            input_messages.insert(
+                len(input_messages) - 1,
                 SystemMessage(
                     content=(
                         "以下是与用户问题相关的参考资料，"
@@ -508,90 +576,101 @@ class UserSession:
             "total_tokens": 0,
         }
         served_model = None
+        final_state = None
 
         try:
-            # 最多 MAX_TOOL_ROUNDS 次工具调用 + 1 次最终回答
-            for _round in range(MAX_TOOL_ROUNDS + 1):
-                gathered = None
-                turn_parts: list[str] = []
-
-                # 流式消费一次模型输出
-                for chunk in self.llm_with_tools.stream(llm_messages):
-                    if not self.alive:
-                        return
-
-                    # 累加 token 用量
-                    self._accumulate_usage(chunk, total_usage)
-
-                    # 记录接口实际返回的模型标识
-                    metadata = getattr(
-                        chunk,
-                        "response_metadata",
-                        None,
-                    )
-
-                    if metadata:
-                        model_name = (
-                            metadata.get("model_name")
-                            or metadata.get("model")
-                        )
-
-                        if model_name:
-                            served_model = model_name
-
-                    # 合并片段，用于拿到完整的 tool_calls
-                    gathered = (
-                        chunk
-                        if gathered is None
-                        else gathered + chunk
-                    )
-
-                    # 实时推送文本增量
-                    content = chunk.content
-
-                    if isinstance(content, str) and content:
-                        turn_parts.append(content)
-
-                        if not self._send_delta(content):
-                            return
-
+            # LangGraph 单 Agent 循环：
+            # messages 模式用于实时推送 token，values 模式用于拿最终状态
+            for mode, payload in self.app.stream(
+                {
+                    "messages": input_messages,
+                    "tool_rounds": 0,
+                    "error": None,
+                },
+                config={
+                    "recursion_limit": MAX_TOOL_ROUNDS * 2 + 5,
+                },
+                stream_mode=["messages", "values"],
+            ):
                 if not self.alive:
                     return
 
-                if gathered is None:
-                    break
+                if mode == "values":
+                    final_state = payload
+                    continue
 
-                tool_calls = (
-                    getattr(gathered, "tool_calls", None) or []
+                if mode != "messages":
+                    continue
+
+                chunk, metadata = payload
+
+                # 只处理 agent 节点的模型输出，忽略工具节点消息
+                if metadata.get("langgraph_node") != "agent":
+                    continue
+
+                # 累加 token 用量
+                self._accumulate_usage(chunk, total_usage)
+
+                # 记录接口实际返回的模型标识
+                response_metadata = (
+                    getattr(chunk, "response_metadata", None) or {}
+                )
+                model_name = (
+                    response_metadata.get("model_name")
+                    or response_metadata.get("model")
                 )
 
-                # 情况 A：无工具调用 → 这就是最终回答
-                if not tool_calls:
-                    self._finalize_answer(
-                        turn_parts,
-                        total_usage,
-                        served_model,
-                    )
-                    return
+                if model_name:
+                    served_model = model_name
 
-                # 情况 B：有工具调用 → 追加请求并执行工具
-                self._execute_tool_calls(
-                    llm_messages,
-                    gathered,
-                    tool_calls,
-                )
+                # 实时推送文本增量
+                content = chunk.content
+
+                if isinstance(content, str) and content:
+                    if not self._send_delta(content):
+                        return
+
+            if not self.alive:
+                return
+
+            if final_state is None:
+                raise RuntimeError("图执行结束但没有最终状态")
+
+            error_message = final_state.get("error")
 
             # 超过最大轮数仍无最终回答 → 终止本轮
-            logger.warning(
-                f"user_id={self.user_id} 工具调用轮数超限"
+            if error_message:
+                logger.warning(
+                    f"user_id={self.user_id} {error_message}"
+                )
+
+                del self.messages[history_index:]
+
+                self.send({
+                    "type": "error",
+                    "message": error_message,
+                })
+                return
+
+            # 图执行完毕，最后一条应为不带 tool_calls 的最终 AIMessage
+            final_message = final_state["messages"][-1]
+
+            if (
+                not isinstance(final_message, AIMessage)
+                or getattr(final_message, "tool_calls", None)
+            ):
+                raise RuntimeError("图执行结束但没有获得最终回答")
+
+            answer_text = final_message.content
+
+            if not isinstance(answer_text, str):
+                answer_text = str(answer_text)
+
+            self._finalize_answer(
+                answer_text,
+                total_usage,
+                served_model,
             )
-
-            del self.messages[history_index:]
-
-            self.send({
-                "type": "error",
-                "message": "工具调用轮数超限，已终止本轮",
-            })
 
         except Exception as exc:
             logger.exception(

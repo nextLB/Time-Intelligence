@@ -301,13 +301,21 @@ Or pass a different version with -NdkVersion.
 "@
 }
 
-foreach ($component in @("platforms\android-37", "build-tools\37.0.0")) {
-    $componentPath = Join-Path $AndroidSdk $component
+$platformCandidates = @(
+    (Join-Path $AndroidSdk "platforms\android-37.0"),
+    (Join-Path $AndroidSdk "platforms\android-37")
+)
 
-    if (-not (Test-Path -LiteralPath $componentPath)) {
-        Write-Warning "Missing Android SDK component: $component"
-        Write-Warning "Install it with sdkmanager if the APK build fails."
-    }
+if (-not ($platformCandidates | Where-Object { Test-Path -LiteralPath $_ })) {
+    Write-Warning "Missing Android SDK platform: platforms\android-37.0 (or android-37)"
+    Write-Warning "Install it with: android sdk install platforms/android-37.0"
+}
+
+$buildToolsPath = Join-Path $AndroidSdk "build-tools\37.0.0"
+
+if (-not (Test-Path -LiteralPath $buildToolsPath)) {
+    Write-Warning "Missing Android SDK component: build-tools\37.0.0"
+    Write-Warning "Install it with: android sdk install build-tools/37.0.0"
 }
 
 

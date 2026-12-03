@@ -1,6 +1,9 @@
 """agent_harness_V1_0 全局配置。"""
 
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -8,6 +11,29 @@ BASE_DIR = Path(__file__).resolve().parent
 LOG_DIR = BASE_DIR / "logs"
 
 LOG_FILE = LOG_DIR / "agent.log"
+
+
+# ============================================================
+# 本地环境变量（SMTP 授权码等敏感配置）
+# ============================================================
+
+# 可按需修改为你的 .env 路径；默认放在 Agent 目录下
+ENV_FILE = Path(r"D:\Agent\Datasets\User_Accounts\.env")
+
+if ENV_FILE.exists():
+    load_dotenv(ENV_FILE, override=False)
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+
+    if raw is None:
+        return default
+
+    try:
+        return int(raw.strip())
+    except (TypeError, ValueError):
+        return default
 
 
 # ============================================================
@@ -89,6 +115,63 @@ MAX_TOOL_ROUNDS = 10
 # 是否启用历史会话保存（关闭后只在内存中保留当前对话）
 HISTORY_ENABLED = True
 
-# 历史会话根目录；每个用户 id 使用子目录 id_{user_id}
-# 例如 user_id=1 时会话保存在 HISTORY_ROOT_DIR / "id_1"
+# 历史会话根目录；每个账号使用子目录 u{account_id}_{username}
 HISTORY_ROOT_DIR = Path(r"D:\Agent\Datasets\User_History_Sessions")
+
+
+# ============================================================
+# 账号 / 邮件验证码配置
+# ============================================================
+
+# 账号数据库（SQLite）
+ACCOUNT_DB_PATH = Path(
+    os.getenv(
+        "ACCOUNT_DB_PATH",
+        r"D:\Agent\Datasets\User_Accounts\accounts.db",
+    )
+)
+
+# SMTP 发信配置（建议放在 .env 中，不要写进源码）
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+
+SMTP_PORT = _env_int("SMTP_PORT", 465)
+
+SMTP_USE_SSL = os.getenv(
+    "SMTP_USE_SSL",
+    "true",
+).strip().lower() in ("1", "true", "yes", "on")
+
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+
+SMTP_AUTH_CODE = os.getenv("SMTP_AUTH_CODE", "").strip()
+
+SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USER).strip()
+
+SMTP_TIMEOUT = _env_int("SMTP_TIMEOUT", 10)
+
+# 验证码有效期、重发冷却、每小时上限、最大尝试次数
+EMAIL_CODE_TTL_SECONDS = _env_int(
+    "EMAIL_CODE_TTL_SECONDS",
+    300,
+)
+
+EMAIL_CODE_RESEND_SECONDS = _env_int(
+    "EMAIL_CODE_RESEND_SECONDS",
+    60,
+)
+
+EMAIL_CODE_HOURLY_LIMIT = _env_int(
+    "EMAIL_CODE_HOURLY_LIMIT",
+    5,
+)
+
+EMAIL_CODE_MAX_ATTEMPTS = _env_int(
+    "EMAIL_CODE_MAX_ATTEMPTS",
+    5,
+)
+
+# 验证码哈希用的 pepper；建议在 .env 中改成随机字符串
+EMAIL_CODE_PEPPER = os.getenv(
+    "EMAIL_CODE_PEPPER",
+    "agent-harness-local-code-pepper",
+)

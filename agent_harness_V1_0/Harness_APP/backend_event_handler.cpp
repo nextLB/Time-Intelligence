@@ -11,10 +11,12 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QPointer>
 #include <QPushButton>
+#include <QStackedWidget>
 #include <QStringList>
 #include <QTextCharFormat>
 #include <QTextCursor>
@@ -707,6 +709,112 @@ static void appendChatError(
 
 
 // ============================================================
+// 账号 / 页面状态
+// ============================================================
+
+static void setAccountLabel(
+    const BackendUiRefs &ui,
+    const BackendState &state
+)
+{
+    if (!ui.userIdLabel) {
+        return;
+    }
+
+    if (!state.loggedIn) {
+        ui.userIdLabel->setText("未登录");
+        return;
+    }
+
+    const QString name = state.accountUsername.isEmpty()
+        ? state.accountEmail
+        : state.accountUsername;
+
+    if (state.connected && !state.model.isEmpty()) {
+        ui.userIdLabel->setText(
+            QString("%1 · %2").arg(name).arg(state.model)
+        );
+    } else {
+        ui.userIdLabel->setText(
+            QString("已登录：%1（未连接）").arg(name)
+        );
+    }
+}
+
+
+void showAuthPage(const BackendUiRefs &ui)
+{
+    if (ui.pages && ui.authPage) {
+        ui.pages->setCurrentWidget(ui.authPage);
+    }
+}
+
+
+void showChatPage(const BackendUiRefs &ui)
+{
+    if (ui.pages && ui.chatPage) {
+        ui.pages->setCurrentWidget(ui.chatPage);
+    }
+}
+
+
+void setAuthStatus(
+    const BackendUiRefs &ui,
+    const QString &text
+)
+{
+    if (ui.authStatusLabel) {
+        ui.authStatusLabel->setText(text);
+    }
+}
+
+
+void setAuthControlsEnabled(
+    const BackendUiRefs &ui,
+    const BackendState &state
+)
+{
+    const bool enabled = !state.loggedIn && !state.authBusy;
+
+    if (ui.loginAccountInput) {
+        ui.loginAccountInput->setEnabled(enabled);
+    }
+
+    if (ui.loginPasswordInput) {
+        ui.loginPasswordInput->setEnabled(enabled);
+    }
+
+    if (ui.loginButton) {
+        ui.loginButton->setEnabled(enabled);
+    }
+
+    if (ui.registerEmailInput) {
+        ui.registerEmailInput->setEnabled(enabled);
+    }
+
+    if (ui.registerCodeInput) {
+        ui.registerCodeInput->setEnabled(enabled);
+    }
+
+    if (ui.sendCodeButton) {
+        ui.sendCodeButton->setEnabled(enabled);
+    }
+
+    if (ui.registerUsernameInput) {
+        ui.registerUsernameInput->setEnabled(enabled);
+    }
+
+    if (ui.registerPasswordInput) {
+        ui.registerPasswordInput->setEnabled(enabled);
+    }
+
+    if (ui.registerButton) {
+        ui.registerButton->setEnabled(enabled);
+    }
+}
+
+
+// ============================================================
 // 对外接口
 // ============================================================
 
@@ -726,7 +834,7 @@ void setBackendUiDisconnected(
     state.historyBusy = false;
 
     if (ui.connectButton) {
-        ui.connectButton->setEnabled(true);
+        ui.connectButton->setEnabled(state.loggedIn);
     }
 
     if (ui.disconnectButton) {
@@ -737,9 +845,7 @@ void setBackendUiDisconnected(
         ui.sendButton->setEnabled(false);
     }
 
-    if (ui.userIdLabel) {
-        ui.userIdLabel->setText("未连接");
-    }
+    setAccountLabel(ui, state);
 
     if (ui.conversationList) {
         ui.conversationList->clear();
@@ -747,6 +853,41 @@ void setBackendUiDisconnected(
 
     setCurrentConversationLabel(ui, state);
     setHistoryControlsEnabled(ui, state);
+}
+
+
+void setBackendUiUnauthenticated(
+    const BackendUiRefs &ui,
+    BackendState &state
+)
+{
+    setBackendUiDisconnected(ui, state);
+
+    state.loggedIn = false;
+    state.accountId = 0;
+    state.accountEmail.clear();
+    state.accountUsername.clear();
+    state.authBusy = false;
+
+    if (ui.connectButton) {
+        ui.connectButton->setEnabled(false);
+    }
+
+    if (ui.loginPasswordInput) {
+        ui.loginPasswordInput->clear();
+    }
+
+    if (ui.registerPasswordInput) {
+        ui.registerPasswordInput->clear();
+    }
+
+    if (ui.registerCodeInput) {
+        ui.registerCodeInput->clear();
+    }
+
+    setAccountLabel(ui, state);
+    showAuthPage(ui);
+    setAuthControlsEnabled(ui, state);
 }
 
 
@@ -873,18 +1014,111 @@ void handleBackendEvent(
         event.value("type").toString();
 
     // --------------------------------------------------------
+    // 0. 账号相关
+    // --------------------------------------------------------
+
+    if (eventType == "registered" ||
+        eventType == "logged_in") {
+
+        state.loggedIn = true;
+        state.accountId = event.value("account_id").toInt(0);
+        state.accountEmail = event.value("email").toString();
+        state.accountUsername =
+            event.value("username").toString();
+        state.authBusy = false;
+
+        if (ui.loginPasswordInput) {
+            ui.loginPasswordInput->clear();
+        }
+
+        if (ui.registerPasswordInput) {
+            ui.registerPasswordInput->clear();
+        }
+
+        if (ui.registerCodeInput) {
+            ui.registerCodeInput->clear();
+        }
+
+        if (ui.chatView) {
+            ui.chatView->clear();
+        }
+
+        setBackendUiDisconnected(ui, state);
+        showChatPage(ui);
+        setAuthStatus(ui, QString());
+        setAuthControlsEnabled(ui, state);
+
+        const QString name = state.accountUsername.isEmpty()
+            ? state.accountEmail
+            : state.accountUsername;
+
+        appendChatNotice(
+            ui,
+            state,
+            QString("登录成功：%1，请输入 sk-key 并点击连接")
+                .arg(name),
+            "#69D8C4"
+        );
+
+        if (ui.skKeyInput) {
+            ui.skKeyInput->setFocus();
+        }
+    }
+
+    else if (eventType == "code_sent") {
+        state.authBusy = false;
+        setAuthControlsEnabled(ui, state);
+
+        const int expiresIn =
+            event.value("expires_in").toInt(300);
+        const int minutes = (expiresIn + 59) / 60;
+
+        setAuthStatus(
+            ui,
+            QString("验证码已发送，%1 分钟内有效")
+                .arg(minutes)
+        );
+
+        if (ui.registerCodeInput) {
+            ui.registerCodeInput->setFocus();
+        }
+    }
+
+    else if (eventType == "auth_error") {
+        state.authBusy = false;
+        setAuthControlsEnabled(ui, state);
+
+        setAuthStatus(
+            ui,
+            "错误：" + event.value("message").toString()
+        );
+    }
+
+    // --------------------------------------------------------
     // 1. 连接建立
     // --------------------------------------------------------
 
-    if (eventType == "connected") {
+    else if (eventType == "connected") {
         state.connected = true;
         state.userId = event.value("user_id").toInt(0);
         state.model = event.value("model").toString();
         state.historyBusy = false;
+        state.authBusy = false;
         state.currentConversationId =
             event.value("conversation_id").toString();
         state.currentConversationTitle =
             event.value("title").toString("新对话");
+
+        const int accountId =
+            event.value("account_id").toInt(0);
+
+        if (accountId > 0) {
+            state.loggedIn = true;
+            state.accountId = accountId;
+            state.accountEmail = event.value("email").toString();
+            state.accountUsername =
+                event.value("username").toString();
+        }
 
         if (ui.connectButton) {
             ui.connectButton->setEnabled(false);
@@ -898,22 +1132,21 @@ void handleBackendEvent(
             ui.sendButton->setEnabled(true);
         }
 
-        if (ui.userIdLabel) {
-            ui.userIdLabel->setText(
-                QString("已连接 ID: %1 · %2")
-                    .arg(state.userId)
-                    .arg(state.model)
-            );
-        }
-
+        setAccountLabel(ui, state);
         setCurrentConversationLabel(ui, state);
         setHistoryControlsEnabled(ui, state);
+        setAuthControlsEnabled(ui, state);
+        showChatPage(ui);
+
+        const QString name = state.accountUsername.isEmpty()
+            ? state.accountEmail
+            : state.accountUsername;
 
         appendChatNotice(
             ui,
             state,
-            QString("已连接后端，ID=%1，模型=%2")
-                .arg(state.userId)
+            QString("已连接后端，账号=%1，模型=%2")
+                .arg(name)
                 .arg(state.model),
             "#69D8C4"
         );
@@ -927,14 +1160,22 @@ void handleBackendEvent(
         const QString message =
             event.value("message").toString();
 
-        setBackendUiDisconnected(ui, state);
+        state.authBusy = false;
 
-        appendChatNotice(
-            ui,
-            state,
-            "连接失败：" + message,
-            "#FF6B7A"
-        );
+        setBackendUiDisconnected(ui, state);
+        setAuthControlsEnabled(ui, state);
+
+        if (state.loggedIn) {
+            appendChatNotice(
+                ui,
+                state,
+                "连接失败：" + message,
+                "#FF6B7A"
+            );
+        } else {
+            setAuthStatus(ui, "连接失败：" + message);
+            showAuthPage(ui);
+        }
     }
 
     // --------------------------------------------------------
@@ -942,14 +1183,12 @@ void handleBackendEvent(
     // --------------------------------------------------------
 
     else if (eventType == "disconnected") {
-        state.expectDisconnect = true;
-
         setBackendUiDisconnected(ui, state);
 
         appendChatNotice(
             ui,
             state,
-            "已断开连接",
+            "已断开模型连接，可重新输入 sk-key 连接",
             "#778595"
         );
     }

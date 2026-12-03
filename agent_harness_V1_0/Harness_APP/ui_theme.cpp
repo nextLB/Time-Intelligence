@@ -132,6 +132,102 @@ void applyDarkTheme(QApplication &app)
             background-color: transparent;
         }
 
+        QStackedWidget#pages,
+        QWidget#authPage,
+        QWidget#chatPage {
+            background-color: transparent;
+        }
+
+        QWidget#authCard {
+            background-color: #111923;
+            border: 1px solid #344454;
+            border-radius: 16px;
+        }
+
+        QLabel#authTitleLabel {
+            color: #E6EDF3;
+            background-color: transparent;
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        QTabWidget#authTabs::pane {
+            border: none;
+            background-color: transparent;
+        }
+
+        QTabBar::tab {
+            color: #9FB0C0;
+            background-color: transparent;
+            border: none;
+            padding: 8px 20px;
+            font-size: 13px;
+        }
+
+        QTabBar::tab:selected {
+            color: #69D8C4;
+            border-bottom: 2px solid #54CDB7;
+        }
+
+        QLineEdit#loginAccountInput,
+        QLineEdit#loginPasswordInput,
+        QLineEdit#registerEmailInput,
+        QLineEdit#registerCodeInput,
+        QLineEdit#registerUsernameInput,
+        QLineEdit#registerPasswordInput {
+            color: #DCE5EE;
+            background-color: #0B1016;
+            border: 1px solid #344454;
+            border-radius: 8px;
+            padding: 6px 10px;
+            font-size: 13px;
+            selection-background-color: #276B60;
+        }
+
+        QPushButton#loginButton,
+        QPushButton#registerButton {
+            color: #071411;
+            background-color: #54CDB7;
+            border: none;
+            border-radius: 8px;
+            padding: 6px 16px;
+            font-weight: 600;
+        }
+
+        QPushButton#loginButton:hover,
+        QPushButton#registerButton:hover {
+            background-color: #69D8C4;
+        }
+
+        QPushButton#loginButton:disabled,
+        QPushButton#registerButton:disabled {
+            color: #718078;
+            background-color: #293B3A;
+        }
+
+        QPushButton#sendCodeButton {
+            color: #DCE5EE;
+            background-color: #1A2632;
+            border: 1px solid #344454;
+            border-radius: 8px;
+            padding: 4px 10px;
+        }
+
+        QPushButton#sendCodeButton:hover {
+            background-color: #223142;
+        }
+
+        QPushButton#sendCodeButton:disabled {
+            color: #718078;
+            background-color: #17212C;
+        }
+
+        QLabel#authStatusLabel {
+            color: #9FB0C0;
+            background-color: transparent;
+            font-size: 12px;
+        }
+
         QWidget#historyPanel {
             background-color: #111923;
             border: 1px solid #273442;

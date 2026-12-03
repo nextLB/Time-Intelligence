@@ -90,6 +90,27 @@ void BackendController::bindUi(const BackendUiRefs &refs)
     );
 
     QObject::connect(
+        refs.loginButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onLoginClicked(); }
+    );
+
+    QObject::connect(
+        refs.registerButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onRegisterClicked(); }
+    );
+
+    QObject::connect(
+        refs.sendCodeButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onSendCodeClicked(); }
+    );
+
+    QObject::connect(
         refs.newConversationButton,
         &QPushButton::clicked,
         this,
@@ -192,7 +213,26 @@ void BackendController::onConnectClicked()
         return;
     }
 
-    // 清空上一次连接的界面与历史状态，准备建立新会话
+    if (!m_state.loggedIn) {
+        setAuthStatus(m_ui, "请先登录账号");
+        showAuthPage(m_ui);
+        return;
+    }
+
+    if (m_socket->state() != QAbstractSocket::ConnectedState) {
+        setBackendUiUnauthenticated(m_ui, m_state);
+        setAuthStatus(
+            m_ui,
+            "与服务器的连接已断开，请重新登录"
+        );
+        return;
+    }
+
+    if (m_state.connected) {
+        return;
+    }
+
+    // 重置模型连接状态，但保留账号登录态
     setBackendUiDisconnected(m_ui, m_state);
     m_ui.chatView->clear();
     m_ui.currentConversationLabel->setText("当前：连接中");
@@ -200,20 +240,136 @@ void BackendController::onConnectClicked()
     m_state.skKey = skKey;
     m_socketFailureNotified = false;
 
-    m_reconnectPending = true;
-    m_socket->abort();
-    m_buffer.clear();
-
     m_ui.connectButton->setEnabled(false);
     m_ui.disconnectButton->setEnabled(false);
     m_ui.sendButton->setEnabled(false);
     m_ui.userIdLabel->setText("连接中");
 
-    m_socket->connectToHost(m_host, m_port);
+    QJsonObject request;
 
-    fprintf(stdout, "[Harness] Connecting to backend...\n");
+    request.insert("type", "connect");
+    request.insert("sk-key", skKey);
+
+    sendRequest(request);
+
+    fprintf(stdout, "[Harness] Connecting model session...\n");
 
     fflush(stdout);
+}
+
+
+// ============================================================
+// 登录 / 注册操作
+// ============================================================
+
+void BackendController::onLoginClicked()
+{
+    if (m_state.loggedIn || m_state.authBusy) {
+        return;
+    }
+
+    const QString account =
+        m_ui.loginAccountInput->text().trimmed();
+    const QString password =
+        m_ui.loginPasswordInput->text();
+
+    if (account.isEmpty() || password.isEmpty()) {
+        setAuthStatus(m_ui, "请输入邮箱/用户名和密码");
+        return;
+    }
+
+    QJsonObject request;
+
+    request.insert("type", "login");
+    request.insert("account", account);
+    request.insert("password", password);
+
+    sendAuthRequest(request);
+}
+
+
+void BackendController::onRegisterClicked()
+{
+    if (m_state.loggedIn || m_state.authBusy) {
+        return;
+    }
+
+    const QString email =
+        m_ui.registerEmailInput->text().trimmed();
+    const QString code =
+        m_ui.registerCodeInput->text().trimmed();
+    const QString username =
+        m_ui.registerUsernameInput->text().trimmed();
+    const QString password =
+        m_ui.registerPasswordInput->text();
+
+    if (email.isEmpty() || code.isEmpty() ||
+        username.isEmpty() || password.isEmpty()) {
+
+        setAuthStatus(
+            m_ui,
+            "请填写邮箱、验证码、用户名和密码"
+        );
+        return;
+    }
+
+    QJsonObject request;
+
+    request.insert("type", "register");
+    request.insert("email", email);
+    request.insert("code", code);
+    request.insert("username", username);
+    request.insert("password", password);
+
+    sendAuthRequest(request);
+}
+
+
+void BackendController::onSendCodeClicked()
+{
+    if (m_state.loggedIn || m_state.authBusy) {
+        return;
+    }
+
+    const QString email =
+        m_ui.registerEmailInput->text().trimmed();
+
+    if (email.isEmpty()) {
+        setAuthStatus(m_ui, "请先填写邮箱");
+        m_ui.registerEmailInput->setFocus();
+        return;
+    }
+
+    QJsonObject request;
+
+    request.insert("type", "send_code");
+    request.insert("email", email);
+
+    sendAuthRequest(request);
+}
+
+
+void BackendController::sendAuthRequest(
+    const QJsonObject &request
+)
+{
+    m_state.authBusy = true;
+    setAuthControlsEnabled(m_ui, m_state);
+
+    if (m_socket->state() == QAbstractSocket::ConnectedState) {
+        setAuthStatus(m_ui, "正在处理...");
+        sendRequest(request);
+        return;
+    }
+
+    m_pendingAuthRequest = request;
+    m_socketFailureNotified = false;
+
+    setAuthStatus(m_ui, "正在连接后端...");
+
+    if (m_socket->state() == QAbstractSocket::UnconnectedState) {
+        m_socket->connectToHost(m_host, m_port);
+    }
 }
 
 
@@ -273,8 +429,6 @@ void BackendController::onDisconnectClicked()
     request.insert("type", "disconnect");
     request.insert("user_id", m_state.userId);
     request.insert("sk-key", m_state.skKey);
-
-    m_state.expectDisconnect = true;
 
     sendRequest(request);
 
@@ -393,20 +547,22 @@ void BackendController::onConversationSelected(
 void BackendController::onSocketConnected()
 {
     m_socketFailureNotified = false;
-    m_reconnectPending = false;
-    m_state.expectDisconnect = false;
 
-    // 输入框是 sk-key 的唯一来源：重连时旧的 disconnected 回调
-    // 会清空 state，这里重新读取，避免发出空 key 的请求。
-    m_state.skKey = m_ui.skKeyInput->text().trimmed();
+    if (!m_pendingAuthRequest.isEmpty()) {
+        const QJsonObject request = m_pendingAuthRequest;
 
-    // 模型不在此处选择，由后端 config.py 统一决定
-    QJsonObject request;
+        m_pendingAuthRequest = QJsonObject();
 
-    request.insert("type", "connect");
-    request.insert("sk-key", m_state.skKey);
+        sendRequest(request);
+        return;
+    }
 
-    sendRequest(request);
+    if (!m_state.loggedIn) {
+        m_state.authBusy = false;
+
+        setAuthControlsEnabled(m_ui, m_state);
+        setAuthStatus(m_ui, "已连接服务器，请登录或注册");
+    }
 }
 
 
@@ -425,30 +581,25 @@ void BackendController::onReadyRead()
 
 void BackendController::onSocketDisconnected()
 {
-    // abort() 旧连接触发的过期信号：忽略，避免清空刚输入的状态
-    if (m_reconnectPending) {
-        m_reconnectPending = false;
+    m_pendingAuthRequest = QJsonObject();
+    m_state.authBusy = false;
+    m_buffer.clear();
+
+    if (m_socketFailureNotified) {
+        m_socketFailureNotified = false;
         return;
     }
 
-    m_state.expectDisconnect = false;
+    const bool wasLoggedIn = m_state.loggedIn;
 
-    const bool wasConnected = m_state.connected;
+    setBackendUiUnauthenticated(m_ui, m_state);
 
-    setBackendUiDisconnected(m_ui, m_state);
-
-    // 主动断开时后端会先推送 disconnected 事件（已提示过），
-    // 这里只在连接意外中断时补充提示，避免重复。
-    if (wasConnected && !m_socketFailureNotified) {
-        appendChatNotice(
-            m_ui,
-            m_state,
-            "与后端的连接已断开",
-            "#778595"
-        );
-    }
-
-    m_socketFailureNotified = false;
+    setAuthStatus(
+        m_ui,
+        wasLoggedIn
+            ? "与服务器的连接已断开，请重新登录"
+            : "与服务器的连接已断开"
+    );
 
     fprintf(stdout, "[Harness] Backend disconnected\n");
 
@@ -458,27 +609,17 @@ void BackendController::onSocketDisconnected()
 
 void BackendController::onSocketError()
 {
-    m_reconnectPending = false;
+    m_pendingAuthRequest = QJsonObject();
+    m_state.authBusy = false;
+    m_buffer.clear();
+    m_socketFailureNotified = true;
 
-    // 主动断开后服务端关闭连接，Qt 会报 RemoteHostClosedError，
-    // 这属于正常关闭，不向用户显示为错误。
-    const bool normalRemoteClose =
-        m_socket->error() == QAbstractSocket::RemoteHostClosedError &&
-        m_state.expectDisconnect;
+    setBackendUiUnauthenticated(m_ui, m_state);
 
-    setBackendUiDisconnected(m_ui, m_state);
-
-    if (!m_socketFailureNotified && !normalRemoteClose) {
-        m_socketFailureNotified = true;
-
-        appendChatNotice(
-            m_ui,
-            m_state,
-            QString("连接错误：%1")
-                .arg(m_socket->errorString()),
-            "#FF6B7A"
-        );
-    }
+    setAuthStatus(
+        m_ui,
+        QString("连接错误：%1").arg(m_socket->errorString())
+    );
 
     fprintf(
         stderr,

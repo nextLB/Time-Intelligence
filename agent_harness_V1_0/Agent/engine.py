@@ -2,14 +2,15 @@
 
 职责：
 1. 监听 TCP 端口，等待桌面 App 连接；
-2. 处理 connect / chat / disconnect / history_* 协议；
-3. 为每个连接分配自增的 user_id，断开后回收复用；
+2. 处理账号注册 / 登录、connect / chat / disconnect / history_* 协议；
+3. 为每个模型会话分配自增的 user_id，断开后回收复用；
 4. 使用 LangChain ChatOpenAI 完成流式推理；
-5. 支持按 user_id 保存与加载历史会话。
+5. 账号登录后按账号保存与加载历史会话。
 
 通信协议与 agent_harness/Agent 保持一致：
     - 换行分隔的 ASCII-only JSONL；
-    - 每条 TCP 连接对应一个用户会话；
+    - 每条 TCP 连接对应一个客户端；
+    - 先登录账号，再发 connect 建立模型会话；
     - sk-key 由客户端在 connect / chat 请求中提供，后端不落盘。
 """
 
@@ -20,14 +21,29 @@ import socket
 import sys
 import threading
 
+from account_store import AccountStore
+from auth_service import AuthError, AuthService
 from config import (
     ACCEPT_TIMEOUT,
+    ACCOUNT_DB_PATH,
+    EMAIL_CODE_HOURLY_LIMIT,
+    EMAIL_CODE_MAX_ATTEMPTS,
+    EMAIL_CODE_PEPPER,
+    EMAIL_CODE_RESEND_SECONDS,
+    EMAIL_CODE_TTL_SECONDS,
     HOST,
     MODEL,
     PORT,
     RECV_SIZE,
+    SMTP_AUTH_CODE,
+    SMTP_FROM,
+    SMTP_HOST,
+    SMTP_PORT,
+    SMTP_TIMEOUT,
+    SMTP_USE_SSL,
+    SMTP_USER,
 )
-
+from email_sender import EmailSender
 from user_session import UserSession, _send_event
 
 
@@ -82,6 +98,38 @@ class AgentEngine:
         self.lock = threading.Lock()
         self.running = False
         self.server_socket: socket.socket | None = None
+        self.auth = self._build_auth_service()
+
+    # --------------------------------------------------------
+    # 账号服务
+    # --------------------------------------------------------
+
+    def _build_auth_service(self) -> AuthService | None:
+        """初始化账号存储与 SMTP 发送器；失败时禁用账号功能。"""
+        try:
+            store = AccountStore(ACCOUNT_DB_PATH)
+            sender = EmailSender(
+                host=SMTP_HOST,
+                port=SMTP_PORT,
+                use_ssl=SMTP_USE_SSL,
+                user=SMTP_USER,
+                auth_code=SMTP_AUTH_CODE,
+                from_addr=SMTP_FROM,
+                timeout=SMTP_TIMEOUT,
+            )
+
+            return AuthService(
+                store=store,
+                sender=sender,
+                code_ttl_seconds=EMAIL_CODE_TTL_SECONDS,
+                code_resend_seconds=EMAIL_CODE_RESEND_SECONDS,
+                code_hourly_limit=EMAIL_CODE_HOURLY_LIMIT,
+                code_max_attempts=EMAIL_CODE_MAX_ATTEMPTS,
+                code_pepper=EMAIL_CODE_PEPPER,
+            )
+        except Exception:
+            logger.exception("初始化账号服务失败")
+            return None
 
     # --------------------------------------------------------
     # ID 分配与回收
@@ -203,6 +251,7 @@ class AgentEngine:
         addr: tuple,
     ) -> None:
         session = None
+        account = None
         buffer = b""
 
         try:
@@ -213,8 +262,6 @@ class AgentEngine:
                     break
 
                 buffer += data
-
-                close_connection = False
 
                 while b"\n" in buffer:
                     line, buffer = buffer.split(b"\n", 1)
@@ -229,12 +276,37 @@ class AgentEngine:
 
                     request_type = request.get("type")
 
-                    if request_type == "connect":
+                    if request_type == "send_code":
+                        self._handle_send_code(
+                            conn,
+                            request,
+                            account,
+                            session,
+                        )
+
+                    elif request_type == "register":
+                        account = self._handle_register(
+                            conn,
+                            request,
+                            account,
+                            session,
+                        )
+
+                    elif request_type == "login":
+                        account = self._handle_login(
+                            conn,
+                            request,
+                            account,
+                            session,
+                        )
+
+                    elif request_type == "connect":
                         session = self._handle_connect(
                             conn,
                             addr,
                             request,
                             session,
+                            account,
                         )
 
                     elif request_type == "chat":
@@ -269,10 +341,8 @@ class AgentEngine:
                         )
 
                     elif request_type == "disconnect":
-                        if self._handle_disconnect(conn, session):
-                            session = None
-                            close_connection = True
-                            break
+                        self._handle_disconnect(conn, session)
+                        session = None
 
                     else:
                         _send_event(
@@ -282,9 +352,6 @@ class AgentEngine:
                                 "message": "未知请求类型",
                             },
                         )
-
-                if close_connection:
-                    break
 
         except OSError:
             pass
@@ -307,12 +374,199 @@ class AgentEngine:
             except OSError:
                 pass
 
+    # --------------------------------------------------------
+    # 账号相关请求
+    # --------------------------------------------------------
+
+    def _auth_unavailable(self, conn: socket.socket) -> bool:
+        if self.auth is None:
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "message": "账号服务未初始化",
+                },
+            )
+            return True
+
+        return False
+
+    def _handle_send_code(
+        self,
+        conn: socket.socket,
+        request: dict,
+        account: dict | None,
+        session: UserSession | None,
+    ) -> None:
+        if self._auth_unavailable(conn):
+            return
+
+        if account is not None or session is not None:
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "message": "当前连接已登录，无法重复注册",
+                },
+            )
+            return
+
+        email = str(request.get("email") or "").strip().lower()
+
+        try:
+            expires_in = self.auth.send_register_code(email)
+        except AuthError as exc:
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "message": str(exc),
+                },
+            )
+            return
+        except Exception:
+            logger.exception("发送注册验证码失败")
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "message": "发送验证码失败，请稍后重试",
+                },
+            )
+            return
+
+        _send_event(
+            conn,
+            {
+                "type": "code_sent",
+                "email": email,
+                "expires_in": expires_in,
+            },
+        )
+
+    def _handle_register(
+        self,
+        conn: socket.socket,
+        request: dict,
+        account: dict | None,
+        session: UserSession | None,
+    ) -> dict | None:
+        if self._auth_unavailable(conn):
+            return account
+
+        if account is not None or session is not None:
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "message": "当前连接已登录，无法重复注册",
+                },
+            )
+            return account
+
+        try:
+            new_account = self.auth.register(
+                email=request.get("email", ""),
+                username=request.get("username", ""),
+                password=request.get("password", ""),
+                code=request.get("code", ""),
+            )
+        except AuthError as exc:
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "message": str(exc),
+                },
+            )
+            return None
+        except Exception:
+            logger.exception("注册账号失败")
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "message": "注册失败，请稍后重试",
+                },
+            )
+            return None
+
+        _send_event(
+            conn,
+            {
+                "type": "registered",
+                "account_id": new_account["account_id"],
+                "email": new_account["email"],
+                "username": new_account["username"],
+            },
+        )
+
+        return new_account
+
+    def _handle_login(
+        self,
+        conn: socket.socket,
+        request: dict,
+        account: dict | None,
+        session: UserSession | None,
+    ) -> dict | None:
+        if self._auth_unavailable(conn):
+            return account
+
+        if account is not None or session is not None:
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "message": "当前连接已登录",
+                },
+            )
+            return account
+
+        try:
+            new_account = self.auth.login(
+                login=request.get("account", ""),
+                password=request.get("password", ""),
+            )
+        except AuthError as exc:
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "message": str(exc),
+                },
+            )
+            return None
+        except Exception:
+            logger.exception("账号登录失败")
+            _send_event(
+                conn,
+                {
+                    "type": "auth_error",
+                    "message": "登录失败，请稍后重试",
+                },
+            )
+            return None
+
+        _send_event(
+            conn,
+            {
+                "type": "logged_in",
+                "account_id": new_account["account_id"],
+                "email": new_account["email"],
+                "username": new_account["username"],
+            },
+        )
+
+        return new_account
+
     def _handle_connect(
         self,
         conn: socket.socket,
         addr: tuple,
         request: dict,
         session: UserSession | None,
+        account: dict | None,
     ) -> UserSession | None:
         if session is not None:
             _send_event(
@@ -323,6 +577,16 @@ class AgentEngine:
                 },
             )
             return session
+
+        if account is None:
+            _send_event(
+                conn,
+                {
+                    "type": "connect_failed",
+                    "message": "请先登录账号",
+                },
+            )
+            return None
 
         sk_key = request.get("sk-key")
 
@@ -352,6 +616,7 @@ class AgentEngine:
                 sk_key.strip(),
                 conn,
                 model,
+                account,
             )
         except Exception as exc:
             logger.exception("创建用户会话失败")
@@ -372,7 +637,9 @@ class AgentEngine:
             self.sessions[user_id] = new_session
 
         logger.info(
-            f"user_id={user_id} model={model} 已连接，addr={addr}"
+            f"user_id={user_id} "
+            f"account_id={account.get('account_id')} "
+            f"model={model} 已连接，addr={addr}"
         )
 
         _send_event(
@@ -380,6 +647,9 @@ class AgentEngine:
             {
                 "type": "connected",
                 "user_id": user_id,
+                "account_id": account.get("account_id"),
+                "email": account.get("email", ""),
+                "username": account.get("username", ""),
                 "model": model,
                 "conversation_id": new_session.conversation_id,
                 "title": new_session.conversation_title,
@@ -633,10 +903,17 @@ class AgentEngine:
         self,
         conn: socket.socket,
         session: UserSession | None,
-    ) -> bool:
-        """处理主动断开，返回是否应关闭当前 TCP 连接。"""
+    ) -> None:
+        """结束模型会话，但保留 TCP 连接与账号登录态。"""
         if session is None:
-            return False
+            _send_event(
+                conn,
+                {
+                    "type": "error",
+                    "message": "尚未建立连接",
+                },
+            )
+            return
 
         user_id = session.user_id
 
@@ -655,5 +932,3 @@ class AgentEngine:
         logger.info(
             f"user_id={user_id} 主动断开，ID 已回收"
         )
-
-        return True

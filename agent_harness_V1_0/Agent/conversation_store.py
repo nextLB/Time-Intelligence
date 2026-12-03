@@ -1,6 +1,6 @@
 """历史会话文件存储。
 
-每个 user_id 对应一个独立目录：HISTORY_ROOT_DIR / "id_{user_id}"，
+每个账号对应一个独立目录：HISTORY_ROOT_DIR / storage_key，
 目录内每个会话保存为一个 JSON 文件，文件名即 conversation_id。
 """
 
@@ -24,12 +24,22 @@ def _now_iso() -> str:
 
 
 class ConversationStore:
-    """负责单个用户 id 的历史会话文件读写。"""
+    """负责单个账号的历史会话文件读写。"""
 
-    def __init__(self, root_dir: Path, user_id: int):
+    def __init__(self, root_dir: Path, storage_key: str):
         self.root_dir = Path(root_dir)
-        self.user_id = user_id
-        self.user_dir = self.root_dir / f"id_{user_id}"
+        self.storage_key = storage_key
+
+        if (
+            not isinstance(storage_key, str)
+            or not storage_key
+            or "/" in storage_key
+            or "\\" in storage_key
+            or ".." in storage_key
+        ):
+            raise ValueError("非法的历史会话存储键")
+
+        self.user_dir = self.root_dir / storage_key
 
     # --------------------------------------------------------
     # 目录与 ID

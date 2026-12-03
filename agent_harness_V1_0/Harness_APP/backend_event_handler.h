@@ -16,9 +16,6 @@ struct BackendState {
     QString skKey;
     QString model;
 
-    // 本次断开是否由用户主动发起（用于忽略正常的对端关闭错误）
-    bool expectDisconnect = false;
-
     // 当前助手流式消息的渲染状态（支持 Markdown 增量重绘）
     bool assistantActive = false;
     int assistantBlockPos = -1;
@@ -32,11 +29,25 @@ struct BackendState {
     QString currentConversationId;
     QString currentConversationTitle;
     bool historyBusy = false;
+
+    // 账号登录状态
+    bool loggedIn = false;
+    int accountId = 0;
+    QString accountEmail;
+    QString accountUsername;
+    bool authBusy = false;
 };
 
 
-// 将界面重置为未连接状态（不追加聊天提示）
+// 将模型连接相关界面重置为未连接状态（保留账号登录态）
 void setBackendUiDisconnected(
+    const BackendUiRefs &ui,
+    BackendState &state
+);
+
+
+// 断开服务器连接时重置账号与模型界面，并切回登录页
+void setBackendUiUnauthenticated(
     const BackendUiRefs &ui,
     BackendState &state
 );
@@ -47,6 +58,25 @@ void setHistoryControlsEnabled(
     const BackendUiRefs &ui,
     const BackendState &state
 );
+
+
+// 更新登录 / 注册状态文本
+void setAuthStatus(
+    const BackendUiRefs &ui,
+    const QString &text
+);
+
+
+// 根据登录 / 请求状态更新登录注册控件
+void setAuthControlsEnabled(
+    const BackendUiRefs &ui,
+    const BackendState &state
+);
+
+
+// 切换登录页 / 聊天页
+void showAuthPage(const BackendUiRefs &ui);
+void showChatPage(const BackendUiRefs &ui);
 
 
 // 在聊天区追加一条提示

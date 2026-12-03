@@ -3,6 +3,7 @@
 #define BACKEND_CONTROLLER_H
 
 #include <QByteArray>
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 
@@ -38,10 +39,16 @@ private:
     void onSendClicked();
     void onDisconnectClicked();
 
+    void onLoginClicked();
+    void onRegisterClicked();
+    void onSendCodeClicked();
+
     void onNewConversationClicked();
     void onRefreshHistoryClicked();
     void onSaveConversationClicked();
     void onConversationSelected(QListWidgetItem *item);
+
+    void sendAuthRequest(const QJsonObject &request);
 
     void onSocketConnected();
     void onReadyRead();
@@ -62,7 +69,7 @@ private:
     quint16 m_port = 0;
     bool m_socketFailureNotified = false;
     bool m_imeComposing = false;
-    bool m_reconnectPending = false;
+    QJsonObject m_pendingAuthRequest;
 };
 
 #endif // BACKEND_CONTROLLER_H

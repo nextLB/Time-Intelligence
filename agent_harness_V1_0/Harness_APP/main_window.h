@@ -9,6 +9,7 @@ class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
+class QStackedWidget;
 class QTextEdit;
 
 
@@ -28,6 +29,24 @@ struct BackendUiRefs {
     QPushButton *saveConversationButton = nullptr;
     QLabel *currentConversationLabel = nullptr;
     QListWidget *conversationList = nullptr;
+
+    // 登录 / 注册页与主界面页
+    QStackedWidget *pages = nullptr;
+    QWidget *authPage = nullptr;
+    QWidget *chatPage = nullptr;
+
+    QLineEdit *loginAccountInput = nullptr;
+    QLineEdit *loginPasswordInput = nullptr;
+    QPushButton *loginButton = nullptr;
+
+    QLineEdit *registerEmailInput = nullptr;
+    QLineEdit *registerCodeInput = nullptr;
+    QPushButton *sendCodeButton = nullptr;
+    QLineEdit *registerUsernameInput = nullptr;
+    QLineEdit *registerPasswordInput = nullptr;
+    QPushButton *registerButton = nullptr;
+
+    QLabel *authStatusLabel = nullptr;
 };
 
 

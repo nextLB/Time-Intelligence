@@ -6,6 +6,13 @@ __pycache__/
 venv/
 
 
+# 本地环境变量与密钥
+.env
+
+# 本地账号数据库
+accounts.db*
+
+
 # IDE / 编辑器
 .idea/
 .vscode/

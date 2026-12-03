@@ -9,6 +9,8 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSizePolicy>
+#include <QStackedWidget>
+#include <QTabWidget>
 #include <QTextEdit>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -105,6 +107,7 @@ MainWindow::MainWindow(QWidget *parent)
     connectButton->setFixedHeight(34);
     connectButton->setMinimumWidth(80);
     connectButton->setCursor(Qt::PointingHandCursor);
+    connectButton->setEnabled(false);
 
     auto *disconnectButton = new QPushButton(
         "断开",
@@ -118,7 +121,7 @@ MainWindow::MainWindow(QWidget *parent)
     disconnectButton->setEnabled(false);
 
     auto *userIdLabel = new QLabel(
-        "未连接",
+        "未登录",
         connectionPanel
     );
 
@@ -129,8 +132,6 @@ MainWindow::MainWindow(QWidget *parent)
     connectionLayout->addWidget(disconnectButton);
     connectionLayout->addStretch(1);
     connectionLayout->addWidget(userIdLabel);
-
-    rootLayout->addWidget(connectionPanel);
 
 
     // --------------------------------------------------------
@@ -322,14 +323,199 @@ MainWindow::MainWindow(QWidget *parent)
 
     mainLayout->addWidget(homeCanvas, 1);
 
-    rootLayout->addWidget(mainArea);
-    rootLayout->setStretch(2, 1);
+
+    // --------------------------------------------------------
+    // 5. 登录 / 注册页与聊天页切换
+    // --------------------------------------------------------
+
+    auto *pages = new QStackedWidget(rootSurface);
+
+    pages->setObjectName("pages");
+
+    auto *authPage = new QWidget(pages);
+
+    authPage->setObjectName("authPage");
+    authPage->setAttribute(Qt::WA_StyledBackground, true);
+
+    auto *authPageLayout = new QVBoxLayout(authPage);
+
+    authPageLayout->setContentsMargins(0, 0, 0, 0);
+    authPageLayout->addStretch(1);
+
+    auto *authRow = new QHBoxLayout();
+
+    authRow->addStretch(1);
+
+    auto *authCard = new QWidget(authPage);
+
+    authCard->setObjectName("authCard");
+    authCard->setAttribute(Qt::WA_StyledBackground, true);
+    authCard->setFixedWidth(470);
+
+    auto *authCardLayout = new QVBoxLayout(authCard);
+
+    authCardLayout->setContentsMargins(28, 26, 28, 24);
+    authCardLayout->setSpacing(14);
+
+    auto *authTitleLabel = new QLabel("账号登录 / 注册", authCard);
+
+    authTitleLabel->setObjectName("authTitleLabel");
+    authTitleLabel->setAlignment(Qt::AlignCenter);
+
+    auto *authTabs = new QTabWidget(authCard);
+
+    authTabs->setObjectName("authTabs");
+
+    // 登录 Tab
+    auto *loginTab = new QWidget(authTabs);
+
+    auto *loginLayout = new QVBoxLayout(loginTab);
+
+    loginLayout->setContentsMargins(2, 14, 2, 2);
+    loginLayout->setSpacing(10);
+
+    auto *loginAccountInput = new QLineEdit(loginTab);
+
+    loginAccountInput->setObjectName("loginAccountInput");
+    loginAccountInput->setPlaceholderText("邮箱或用户名");
+    loginAccountInput->setFixedHeight(36);
+
+    auto *loginPasswordInput = new QLineEdit(loginTab);
+
+    loginPasswordInput->setObjectName("loginPasswordInput");
+    loginPasswordInput->setPlaceholderText("密码");
+    loginPasswordInput->setEchoMode(QLineEdit::Password);
+    loginPasswordInput->setFixedHeight(36);
+
+    auto *loginButton = new QPushButton("登录", loginTab);
+
+    loginButton->setObjectName("loginButton");
+    loginButton->setFixedHeight(36);
+    loginButton->setCursor(Qt::PointingHandCursor);
+
+    loginLayout->addWidget(loginAccountInput);
+    loginLayout->addWidget(loginPasswordInput);
+    loginLayout->addWidget(loginButton);
+    loginLayout->addStretch(1);
+
+    authTabs->addTab(loginTab, "登录");
+
+    // 注册 Tab
+    auto *registerTab = new QWidget(authTabs);
+
+    auto *registerLayout = new QVBoxLayout(registerTab);
+
+    registerLayout->setContentsMargins(2, 14, 2, 2);
+    registerLayout->setSpacing(10);
+
+    auto *registerEmailInput = new QLineEdit(registerTab);
+
+    registerEmailInput->setObjectName("registerEmailInput");
+    registerEmailInput->setPlaceholderText("邮箱");
+    registerEmailInput->setFixedHeight(36);
+
+    auto *codeRow = new QHBoxLayout();
+
+    codeRow->setSpacing(8);
+
+    auto *registerCodeInput = new QLineEdit(registerTab);
+
+    registerCodeInput->setObjectName("registerCodeInput");
+    registerCodeInput->setPlaceholderText("邮箱验证码");
+    registerCodeInput->setFixedHeight(36);
+
+    auto *sendCodeButton = new QPushButton(
+        "发送验证码",
+        registerTab
+    );
+
+    sendCodeButton->setObjectName("sendCodeButton");
+    sendCodeButton->setFixedHeight(36);
+    sendCodeButton->setMinimumWidth(110);
+    sendCodeButton->setCursor(Qt::PointingHandCursor);
+
+    codeRow->addWidget(registerCodeInput, 1);
+    codeRow->addWidget(sendCodeButton);
+
+    auto *registerUsernameInput = new QLineEdit(registerTab);
+
+    registerUsernameInput->setObjectName(
+        "registerUsernameInput"
+    );
+    registerUsernameInput->setPlaceholderText(
+        "用户名（2~32 个字符）"
+    );
+    registerUsernameInput->setFixedHeight(36);
+
+    auto *registerPasswordInput = new QLineEdit(registerTab);
+
+    registerPasswordInput->setObjectName(
+        "registerPasswordInput"
+    );
+    registerPasswordInput->setPlaceholderText(
+        "密码（至少 8 位）"
+    );
+    registerPasswordInput->setEchoMode(QLineEdit::Password);
+    registerPasswordInput->setFixedHeight(36);
+
+    auto *registerButton = new QPushButton("注册", registerTab);
+
+    registerButton->setObjectName("registerButton");
+    registerButton->setFixedHeight(36);
+    registerButton->setCursor(Qt::PointingHandCursor);
+
+    registerLayout->addWidget(registerEmailInput);
+    registerLayout->addLayout(codeRow);
+    registerLayout->addWidget(registerUsernameInput);
+    registerLayout->addWidget(registerPasswordInput);
+    registerLayout->addWidget(registerButton);
+    registerLayout->addStretch(1);
+
+    authTabs->addTab(registerTab, "注册");
+
+    auto *authStatusLabel = new QLabel(
+        "请登录，或注册一个新账号",
+        authCard
+    );
+
+    authStatusLabel->setObjectName("authStatusLabel");
+    authStatusLabel->setWordWrap(true);
+    authStatusLabel->setAlignment(Qt::AlignCenter);
+
+    authCardLayout->addWidget(authTitleLabel);
+    authCardLayout->addWidget(authTabs);
+    authCardLayout->addWidget(authStatusLabel);
+
+    authRow->addWidget(authCard);
+    authRow->addStretch(1);
+
+    authPageLayout->addLayout(authRow);
+    authPageLayout->addStretch(1);
+
+    // 聊天页
+    auto *chatPage = new QWidget(pages);
+
+    chatPage->setObjectName("chatPage");
+
+    auto *chatLayout = new QVBoxLayout(chatPage);
+
+    chatLayout->setContentsMargins(0, 0, 0, 0);
+    chatLayout->setSpacing(12);
+    chatLayout->addWidget(connectionPanel);
+    chatLayout->addWidget(mainArea, 1);
+
+    pages->addWidget(authPage);
+    pages->addWidget(chatPage);
+    pages->setCurrentWidget(authPage);
+
+    rootLayout->addWidget(pages);
+    rootLayout->setStretch(1, 1);
 
     setCentralWidget(rootSurface);
 
 
     // --------------------------------------------------------
-    // 5. 保存控件引用
+    // 6. 保存控件引用
     // --------------------------------------------------------
 
     m_ui.skKeyInput = skKeyInput;
@@ -345,6 +531,23 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui.saveConversationButton = saveConversationButton;
     m_ui.currentConversationLabel = currentConversationLabel;
     m_ui.conversationList = conversationList;
+
+    m_ui.pages = pages;
+    m_ui.authPage = authPage;
+    m_ui.chatPage = chatPage;
+
+    m_ui.loginAccountInput = loginAccountInput;
+    m_ui.loginPasswordInput = loginPasswordInput;
+    m_ui.loginButton = loginButton;
+
+    m_ui.registerEmailInput = registerEmailInput;
+    m_ui.registerCodeInput = registerCodeInput;
+    m_ui.sendCodeButton = sendCodeButton;
+    m_ui.registerUsernameInput = registerUsernameInput;
+    m_ui.registerPasswordInput = registerPasswordInput;
+    m_ui.registerButton = registerButton;
+
+    m_ui.authStatusLabel = authStatusLabel;
 }
 
 

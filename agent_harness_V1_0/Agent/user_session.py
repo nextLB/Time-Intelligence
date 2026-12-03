@@ -27,6 +27,7 @@ from config import (
     TOOL_CALLING_ENABLED,
 )
 
+from account_store import make_history_key
 from conversation_store import ConversationStore
 from RAG import ChromaRAG
 from tools import get_default_registry
@@ -58,11 +59,22 @@ class UserSession:
         sk_key: str,
         conn: socket.socket,
         model: str,
+        account: dict,
     ):
+        if not account or "account_id" not in account:
+            raise ValueError("账号信息缺失")
+
         self.user_id = user_id
         self.sk_key = sk_key
         self.conn = conn
         self.model = model
+
+        self.account = dict(account)
+        self.account_id = int(account["account_id"])
+        self.history_key = make_history_key(
+            self.account_id,
+            str(account.get("username") or "user"),
+        )
         self.alive = True
         self.lock = threading.Lock()
         self.messages: list[BaseMessage] = []
@@ -92,9 +104,9 @@ class UserSession:
             else self.llm
         )
 
-        # 历史会话：每个 user_id 一个磁盘目录，只保留当前会话在内存
+        # 历史会话：每个账号一个磁盘目录，只保留当前会话在内存
         self.history_store = (
-            ConversationStore(HISTORY_ROOT_DIR, user_id)
+            ConversationStore(HISTORY_ROOT_DIR, self.history_key)
             if HISTORY_ENABLED
             else None
         )

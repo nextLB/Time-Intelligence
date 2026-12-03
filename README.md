@@ -7,13 +7,15 @@
 
 ## agent_harness_V1_0
 
-    运行后端:
+    运行后端（先激活 conda Agent 环境）:
 
+        conda activate Agent
         ./run_engine.ps1
     
     运行用户使用界面
 
         ./run_app.ps1
+
 
 ## RAG
 

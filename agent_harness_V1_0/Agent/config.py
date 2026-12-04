@@ -42,6 +42,7 @@ def _env_int(name: str, default: int) -> int:
 
 # 监听地址与端口（需与桌面 App 的连接配置保持一致）
 HOST = "127.0.0.1"
+# HOST = "0.0.0.0"
 
 PORT = 9000
 
@@ -175,3 +176,29 @@ EMAIL_CODE_PEPPER = os.getenv(
     "EMAIL_CODE_PEPPER",
     "agent-harness-local-code-pepper",
 )
+
+
+# ============================================================
+# 多模态图片上传配置
+# ============================================================
+
+# 单条消息允许的最大图片数量
+MULTIMODAL_MAX_IMAGES = _env_int("MULTIMODAL_MAX_IMAGES", 4)
+
+# 单张图片解码后的最大字节数（默认 5MB）
+MULTIMODAL_MAX_IMAGE_BYTES = _env_int(
+    "MULTIMODAL_MAX_IMAGE_BYTES",
+    5 * 1024 * 1024,
+)
+
+# 单条消息所有图片解码后的总字节上限（默认 12MB）
+MULTIMODAL_MAX_TOTAL_BYTES = _env_int(
+    "MULTIMODAL_MAX_TOTAL_BYTES",
+    12 * 1024 * 1024,
+)
+
+# 是否把图片真正送入模型；False 时保留「只回执」联调行为
+MULTIMODAL_INFER_ENABLED = os.getenv(
+    "MULTIMODAL_INFER_ENABLED",
+    "true",
+).strip().lower() in ("1", "true", "yes", "on")

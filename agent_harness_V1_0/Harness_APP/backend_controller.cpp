@@ -3,23 +3,50 @@
 
 #include "jsonl_parser.h"
 
+#include <QAbstractScrollArea>
 #include <QAbstractSocket>
+#include <QAction>
+#include <QApplication>
+#include <QBuffer>
+#include <QClipboard>
 #include <QDialog>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QImage>
 #include <QInputMethodEvent>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTcpSocket>
+#include <QUrl>
+#include <QVBoxLayout>
+#include <QWidget>
 
 #include <cstdio>
+
+
+namespace {
+constexpr int kMaxImages = 4;
+constexpr qint64 kMaxImageBytes = 5LL * 1024 * 1024;
+constexpr int kMaxImageEdge = 1568;
+}
 
 
 // ============================================================
@@ -177,8 +204,40 @@ void BackendController::bindUi(const BackendUiRefs &refs)
         }
     );
 
-    // 拦截输入框按键：Enter 发送，Ctrl+Enter 换行
-    refs.messageInput->installEventFilter(this);
+    if (refs.attachButton) {
+        auto *menu = new QMenu(refs.attachButton);
+        auto *pickAction = menu->addAction("传图");
+
+        QObject::connect(
+            pickAction,
+            &QAction::triggered,
+            this,
+            [this]() { onPickImages(); }
+        );
+
+        refs.attachButton->setMenu(menu);
+    }
+
+    // 输入框与对话区都允许拖入图片。
+    // QPlainTextEdit/QTextEdit 的拖放事件实际由 viewport 接收，
+    // 所以必须同时给 viewport 设置接收并安装事件过滤器。
+    const auto enableImageDrop = [this](QWidget *widget) {
+        if (!widget) {
+            return;
+        }
+
+        widget->setAcceptDrops(true);
+        widget->installEventFilter(this);
+
+        if (auto *scroll = qobject_cast<QAbstractScrollArea *>(widget)) {
+            scroll->viewport()->setAcceptDrops(true);
+            scroll->viewport()->installEventFilter(this);
+        }
+    };
+
+    // 输入框上的 Enter/Ctrl+Enter 与粘贴也由这里统一处理
+    enableImageDrop(refs.messageInput);
+    enableImageDrop(refs.chatView);
 }
 
 
@@ -187,12 +246,38 @@ bool BackendController::eventFilter(
     QEvent *event
 )
 {
-    if (watched != m_ui.messageInput) {
+    const bool isMessageInput =
+        watched == m_ui.messageInput;
+
+    const bool isMessageViewport = (
+        m_ui.messageInput
+        && watched == m_ui.messageInput->viewport()
+    );
+
+    const bool isChatView = (
+        m_ui.chatView && watched == m_ui.chatView
+    );
+
+    const bool isChatViewport = (
+        m_ui.chatView
+        && watched == m_ui.chatView->viewport()
+    );
+
+    if (
+        !isMessageInput
+        && !isMessageViewport
+        && !isChatView
+        && !isChatViewport
+    ) {
         return QObject::eventFilter(watched, event);
     }
 
     // 记录输入法预编辑状态，避免中文选词时回车误发送
     if (event->type() == QEvent::InputMethod) {
+        if (!isMessageInput) {
+            return QObject::eventFilter(watched, event);
+        }
+
         auto *inputMethodEvent =
             static_cast<QInputMethodEvent *>(event);
 
@@ -202,11 +287,65 @@ bool BackendController::eventFilter(
         return QObject::eventFilter(watched, event);
     }
 
-    if (event->type() != QEvent::KeyPress) {
+    // 拖拽进入：只接受图片或本地文件
+    if (event->type() == QEvent::DragEnter) {
+        auto *dragEvent = static_cast<QDragEnterEvent *>(event);
+        const QMimeData *mime = dragEvent->mimeData();
+
+        if (mime && (mime->hasImage() || mime->hasUrls())) {
+            dragEvent->acceptProposedAction();
+            return true;
+        }
+
+        return QObject::eventFilter(watched, event);
+    }
+
+    if (event->type() == QEvent::DragMove) {
+        auto *dragEvent = static_cast<QDragMoveEvent *>(event);
+        const QMimeData *mime = dragEvent->mimeData();
+
+        if (mime && (mime->hasImage() || mime->hasUrls())) {
+            dragEvent->acceptProposedAction();
+            return true;
+        }
+
+        return QObject::eventFilter(watched, event);
+    }
+
+    // 拖拽释放：收集图片
+    if (event->type() == QEvent::Drop) {
+        auto *dropEvent = static_cast<QDropEvent *>(event);
+        const QMimeData *mime = dropEvent->mimeData();
+
+        if (mime && (mime->hasImage() || mime->hasUrls())) {
+            addImageFromMime(mime);
+            dropEvent->acceptProposedAction();
+            return true;
+        }
+
+        return QObject::eventFilter(watched, event);
+    }
+
+    if (
+        event->type() != QEvent::KeyPress
+        || !isMessageInput
+    ) {
         return QObject::eventFilter(watched, event);
     }
 
     auto *keyEvent = static_cast<QKeyEvent *>(event);
+
+    // 粘贴：剪贴板是图片或文件时先收集为附件
+    if (keyEvent->matches(QKeySequence::Paste)) {
+        const QMimeData *mime = QApplication::clipboard()->mimeData();
+
+        if (mime && (mime->hasImage() || mime->hasUrls())) {
+            addImageFromMime(mime);
+            return true;
+        }
+
+        return QObject::eventFilter(watched, event);
+    }
 
     const bool isEnter =
         keyEvent->key() == Qt::Key_Return ||
@@ -225,6 +364,247 @@ bool BackendController::eventFilter(
     // 单独 Enter：发送消息
     onSendClicked();
     return true;
+}
+
+
+void BackendController::onPickImages()
+{
+    const QStringList files = QFileDialog::getOpenFileNames(
+        m_ui.messageInput,
+        "选择图片",
+        QString(),
+        "图片 (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;"
+        "所有文件 (*.*)"
+    );
+
+    for (const QString &path : files) {
+        addImageFile(path);
+    }
+}
+
+
+void BackendController::addImageFromMime(const QMimeData *mime)
+{
+    if (!mime) {
+        return;
+    }
+
+    if (mime->hasImage()) {
+        const QImage image = qvariant_cast<QImage>(
+            mime->imageData()
+        );
+
+        if (!image.isNull()) {
+            addImageData(image, "clipboard.png");
+        }
+    }
+
+    if (mime->hasUrls()) {
+        for (const QUrl &url : mime->urls()) {
+            if (url.isLocalFile()) {
+                addImageFile(url.toLocalFile());
+            }
+        }
+    }
+}
+
+
+void BackendController::addImageFile(const QString &path)
+{
+    if (m_pendingImages.size() >= kMaxImages) {
+        appendChatNotice(
+            m_ui,
+            m_state,
+            QString("最多添加 %1 张图片").arg(kMaxImages),
+            "#FF6B7A"
+        );
+        return;
+    }
+
+    const QImage image(path);
+
+    if (image.isNull()) {
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "无法读取该图片：" + QFileInfo(path).fileName(),
+            "#FF6B7A"
+        );
+        return;
+    }
+
+    addImageData(image, QFileInfo(path).fileName());
+}
+
+
+void BackendController::addImageData(
+    const QImage &source,
+    const QString &name
+)
+{
+    if (source.isNull()) {
+        return;
+    }
+
+    if (m_pendingImages.size() >= kMaxImages) {
+        appendChatNotice(
+            m_ui,
+            m_state,
+            QString("最多添加 %1 张图片").arg(kMaxImages),
+            "#FF6B7A"
+        );
+        return;
+    }
+
+    QImage image = source;
+
+    if (image.width() > kMaxImageEdge ||
+        image.height() > kMaxImageEdge) {
+        image = image.scaled(
+            kMaxImageEdge,
+            kMaxImageEdge,
+            Qt::KeepAspectRatio,
+            Qt::SmoothTransformation
+        );
+    }
+
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+
+    buffer.open(QIODevice::WriteOnly);
+
+    QString mime;
+    QString extension;
+
+    if (image.hasAlphaChannel()) {
+        image.save(&buffer, "PNG");
+        mime = "image/png";
+        extension = ".png";
+    } else {
+        image.save(&buffer, "JPEG", 85);
+        mime = "image/jpeg";
+        extension = ".jpg";
+    }
+
+    buffer.close();
+
+    if (bytes.isEmpty()) {
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "图片编码失败：" + name,
+            "#FF6B7A"
+        );
+        return;
+    }
+
+    if (bytes.size() > kMaxImageBytes) {
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "图片过大，请选择更小的图片",
+            "#FF6B7A"
+        );
+        return;
+    }
+
+    PendingImage item;
+
+    item.name = QFileInfo(name).completeBaseName() + extension;
+    item.mime = mime;
+    item.byteSize = static_cast<int>(bytes.size());
+    item.dataBase64 = bytes.toBase64();
+    item.thumbnail = QPixmap::fromImage(
+        image.scaled(
+            64,
+            64,
+            Qt::KeepAspectRatio,
+            Qt::SmoothTransformation
+        )
+    );
+
+    m_pendingImages.append(item);
+    renderAttachments();
+}
+
+
+void BackendController::renderAttachments()
+{
+    if (!m_ui.attachmentBar) {
+        return;
+    }
+
+    auto *layout = qobject_cast<QHBoxLayout *>(
+        m_ui.attachmentBar->layout()
+    );
+
+    if (!layout) {
+        return;
+    }
+
+    while (QLayoutItem *child = layout->takeAt(0)) {
+        if (QWidget *widget = child->widget()) {
+            widget->deleteLater();
+        }
+
+        delete child;
+    }
+
+    if (m_pendingImages.isEmpty()) {
+        m_ui.attachmentBar->hide();
+        return;
+    }
+
+    for (int i = 0; i < m_pendingImages.size(); ++i) {
+        const PendingImage &image = m_pendingImages.at(i);
+
+        auto *thumbWrap = new QWidget(m_ui.attachmentBar);
+
+        thumbWrap->setObjectName("attachmentThumb");
+
+        auto *thumbLayout = new QVBoxLayout(thumbWrap);
+
+        thumbLayout->setContentsMargins(4, 4, 4, 4);
+        thumbLayout->setSpacing(2);
+
+        auto *thumb = new QLabel(thumbWrap);
+
+        thumb->setPixmap(image.thumbnail);
+        thumb->setFixedSize(64, 64);
+        thumb->setAlignment(Qt::AlignCenter);
+
+        auto *remove = new QPushButton("×", thumbWrap);
+
+        remove->setObjectName("attachmentRemove");
+        remove->setFixedHeight(18);
+        remove->setCursor(Qt::PointingHandCursor);
+
+        QObject::connect(
+            remove,
+            &QPushButton::clicked,
+            this,
+            [this, i]() {
+                if (i >= 0 && i < m_pendingImages.size()) {
+                    m_pendingImages.removeAt(i);
+                    renderAttachments();
+                }
+            }
+        );
+
+        thumbLayout->addWidget(thumb);
+        thumbLayout->addWidget(remove);
+        layout->addWidget(thumbWrap);
+    }
+
+    layout->addStretch(1);
+    m_ui.attachmentBar->show();
+}
+
+
+void BackendController::clearAttachments()
+{
+    m_pendingImages.clear();
+    renderAttachments();
 }
 
 
@@ -468,6 +848,8 @@ void BackendController::onLogoutClicked()
         m_ui.profileDialog->hide();
     }
 
+    clearAttachments();
+
     m_state.accountBusy = true;
     setAccountControlsEnabled(m_ui, m_state);
 
@@ -565,8 +947,9 @@ void BackendController::onSendClicked()
 
     const QString message =
         m_ui.messageInput->toPlainText().trimmed();
+    const bool hasImages = !m_pendingImages.isEmpty();
 
-    if (message.isEmpty()) {
+    if (message.isEmpty() && !hasImages) {
         m_ui.messageInput->setFocus();
         return;
     }
@@ -584,6 +967,54 @@ void BackendController::onSendClicked()
         return;
     }
 
+    // 有图片：走 multimodal_hybrid，后端当前只回执、不推理
+    if (hasImages) {
+        QJsonObject request;
+
+        request.insert("type", "multimodal_hybrid");
+        request.insert("user_id", m_state.userId);
+        request.insert("sk-key", m_state.skKey);
+        request.insert("text", message);
+
+        QJsonArray images;
+
+        for (const PendingImage &image : m_pendingImages) {
+            QJsonObject item;
+
+            item.insert("name", image.name);
+            item.insert("mime", image.mime);
+            item.insert("size", image.byteSize);
+            item.insert(
+                "data",
+                QString::fromLatin1(image.dataBase64)
+            );
+
+            images.append(item);
+        }
+
+        request.insert("images", images);
+
+        sendRequest(request);
+
+        appendChatUserMessage(
+            m_ui,
+            m_state,
+            message.isEmpty()
+                ? QString("（图片 %1 张）")
+                      .arg(static_cast<int>(
+                          m_pendingImages.size()
+                      ))
+                : message
+        );
+
+        m_ui.messageInput->clear();
+        m_ui.messageInput->setFocus();
+        clearAttachments();
+        m_ui.sendButton->setEnabled(false);
+        return;
+    }
+
+    // 无图片：保持原有 chat 分支，正常推理
     QJsonObject request;
 
     request.insert("type", "chat");
@@ -768,6 +1199,8 @@ void BackendController::onSocketDisconnected()
     m_state.authBusy = false;
     m_buffer.clear();
 
+    clearAttachments();
+
     if (m_socketFailureNotified) {
         m_socketFailureNotified = false;
         return;
@@ -796,6 +1229,8 @@ void BackendController::onSocketError()
     m_state.authBusy = false;
     m_buffer.clear();
     m_socketFailureNotified = true;
+
+    clearAttachments();
 
     setBackendUiUnauthenticated(m_ui, m_state);
 

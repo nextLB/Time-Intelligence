@@ -1502,6 +1502,38 @@ void handleBackendEvent(
     }
 
     // --------------------------------------------------------
+    // 6.5 多模态请求回执（联调阶段只确认收到）
+    // --------------------------------------------------------
+
+    else if (eventType == "multimodal_hybrid_received") {
+        state.historyBusy = false;
+
+        const int textLength =
+            event.value("text_length").toInt(0);
+        const int imageCount =
+            event.value("image_count").toInt(0);
+        const int totalBytes =
+            event.value("total_bytes").toInt(0);
+
+        appendChatNotice(
+            ui,
+            state,
+            QString(
+                "后端已收到多模态请求：文本 %1 字，"
+                "图片 %2 张，共 %3 KB"
+            )
+                .arg(textLength)
+                .arg(imageCount)
+                .arg((totalBytes + 1023) / 1024),
+            "#69D8C4"
+        );
+
+        if (state.connected && ui.sendButton) {
+            ui.sendButton->setEnabled(true);
+        }
+    }
+
+    // --------------------------------------------------------
     // 7. 后端或模型请求发生错误
     // --------------------------------------------------------
 

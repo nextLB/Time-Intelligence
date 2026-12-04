@@ -4,14 +4,19 @@
 
 #include <QMainWindow>
 
+class QBoxLayout;
 class QDialog;
+class QGridLayout;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
+class QResizeEvent;
 class QStackedWidget;
 class QTextEdit;
+class QVBoxLayout;
+class QWidget;
 
 
 // 界面控件的引用集合，供控制器绑定和事件处理使用
@@ -23,6 +28,10 @@ struct BackendUiRefs {
     QLabel *userIdLabel = nullptr;
     QPlainTextEdit *messageInput = nullptr;
     QTextEdit *chatView = nullptr;
+
+    // 多模态图片附件
+    QPushButton *attachButton = nullptr;
+    QWidget *attachmentBar = nullptr;
 
     // 左侧历史会话栏
     QPushButton *newConversationButton = nullptr;
@@ -74,8 +83,24 @@ public:
     // 获取界面控件引用
     BackendUiRefs uiRefs() const;
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+
 private:
+    void updateResponsiveLayout();
+    void applyConnectionLayout(bool compact);
+
     BackendUiRefs m_ui;
+
+    QVBoxLayout *m_rootLayout = nullptr;
+    QVBoxLayout *m_homeLayout = nullptr;
+    QBoxLayout *m_mainLayout = nullptr;
+    QGridLayout *m_connectionLayout = nullptr;
+    QWidget *m_historyPanel = nullptr;
+    QWidget *m_authCard = nullptr;
+
+    bool m_compact = false;
+    bool m_layoutApplied = false;
 };
 
 #endif // MAIN_WINDOW_H

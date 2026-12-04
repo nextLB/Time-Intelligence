@@ -14,6 +14,7 @@
     - sk-key 由客户端在 connect / chat 请求中提供，后端不落盘。
 """
 
+import base64
 import heapq
 import json
 import logging
@@ -33,6 +34,10 @@ from config import (
     EMAIL_CODE_TTL_SECONDS,
     HOST,
     MODEL,
+    MULTIMODAL_INFER_ENABLED,
+    MULTIMODAL_MAX_IMAGE_BYTES,
+    MULTIMODAL_MAX_IMAGES,
+    MULTIMODAL_MAX_TOTAL_BYTES,
     PORT,
     RECV_SIZE,
     SMTP_AUTH_CODE,
@@ -383,6 +388,13 @@ class AgentEngine:
 
                     elif request_type == "chat":
                         self._handle_chat(conn, request, session)
+
+                    elif request_type == "multimodal_hybrid":
+                        self._handle_multimodal_hybrid(
+                            conn,
+                            request,
+                            session,
+                        )
 
                     elif request_type == "history_list":
                         self._handle_history_list(
@@ -952,6 +964,140 @@ class AgentEngine:
             return
 
         session.handle_chat(text.strip())
+
+    def _handle_multimodal_hybrid(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> None:
+        """多模态图片请求（联调版）：只校验、记录并回执，暂不进入模型。"""
+        if not self._check_identity(conn, request, session):
+            return
+
+        text = request.get("text")
+
+        if not isinstance(text, str):
+            text = ""
+
+        text = text.strip()
+
+        images = request.get("images")
+
+        if not isinstance(images, list) or not images:
+            session.send({
+                "type": "error",
+                "message": "multimodal_hybrid 缺少 images",
+            })
+            return
+
+        if len(images) > MULTIMODAL_MAX_IMAGES:
+            session.send({
+                "type": "error",
+                "message": (
+                    f"最多支持 {MULTIMODAL_MAX_IMAGES} 张图片"
+                ),
+            })
+            return
+
+        summaries: list[dict] = []
+        forward_images: list[dict] = []
+        total_bytes = 0
+
+        for index, item in enumerate(images, start=1):
+            if not isinstance(item, dict):
+                session.send({
+                    "type": "error",
+                    "message": f"第 {index} 张图片格式不正确",
+                })
+                return
+
+            data = item.get("data")
+
+            if not isinstance(data, str) or not data:
+                session.send({
+                    "type": "error",
+                    "message": f"第 {index} 张图片缺少 data",
+                })
+                return
+
+            try:
+                raw = base64.b64decode(data, validate=True)
+            except Exception:
+                session.send({
+                    "type": "error",
+                    "message": f"第 {index} 张图片 Base64 解码失败",
+                })
+                return
+
+            size = len(raw)
+
+            if size > MULTIMODAL_MAX_IMAGE_BYTES:
+                limit_mb = MULTIMODAL_MAX_IMAGE_BYTES // (
+                    1024 * 1024
+                )
+                session.send({
+                    "type": "error",
+                    "message": (
+                        f"第 {index} 张图片超过 {limit_mb}MB"
+                    ),
+                })
+                return
+
+            total_bytes += size
+
+            summaries.append({
+                "index": index,
+                "name": str(item.get("name") or ""),
+                "mime": str(item.get("mime") or ""),
+                "declared_size": item.get("size", 0),
+                "decoded_bytes": size,
+                "data_length": len(data),
+                "data_prefix": data[:32],
+            })
+
+            forward_images.append({
+                "name": str(item.get("name") or ""),
+                "mime": (
+                    str(item.get("mime") or "image/jpeg")
+                    or "image/jpeg"
+                ),
+                "data": data,
+            })
+
+        if total_bytes > MULTIMODAL_MAX_TOTAL_BYTES:
+            session.send({
+                "type": "error",
+                "message": "图片总大小超限",
+            })
+            return
+
+        logger.info(
+            f"user_id={session.user_id} multimodal_hybrid "
+            f"text_len={len(text)} "
+            f"image_count={len(summaries)} "
+            f"total_bytes={total_bytes}"
+        )
+
+        for summary in summaries:
+            logger.info(
+                f"user_id={session.user_id} 图片：{summary}"
+            )
+
+        if MULTIMODAL_INFER_ENABLED:
+            session.handle_multimodal_hybrid(
+                text,
+                forward_images,
+            )
+            return
+
+        session.send({
+            "type": "multimodal_hybrid_received",
+            "text_length": len(text),
+            "image_count": len(summaries),
+            "total_bytes": total_bytes,
+            "images": summaries,
+        })
 
     # --------------------------------------------------------
     # 历史会话请求

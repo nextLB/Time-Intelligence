@@ -204,6 +204,57 @@ class UserSession:
             "total_tokens": total_tokens,
         }
 
+    @staticmethod
+    def _build_multimodal_message(
+        text: str,
+        images: list[dict] | None,
+    ) -> HumanMessage:
+        """构造 OpenAI 兼容的文本 + 图片内容块。"""
+        content: list[dict] = [
+            {
+                "type": "text",
+                "text": text.strip() or "请描述这张图片。",
+            }
+        ]
+
+        for image in images or []:
+            data = image.get("data") or ""
+            mime = image.get("mime") or "image/jpeg"
+
+            if not data:
+                continue
+
+            content.append({
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:{mime};base64,{data}",
+                },
+            })
+
+        return HumanMessage(content=content)
+
+    @staticmethod
+    def _content_to_text(content) -> str:
+        """把字符串或内容块列表统一提取成纯文本。"""
+        if isinstance(content, str):
+            return content
+
+        if isinstance(content, list):
+            parts: list[str] = []
+
+            for block in content:
+                if isinstance(block, str):
+                    parts.append(block)
+                elif (
+                    isinstance(block, dict)
+                    and block.get("type") == "text"
+                ):
+                    parts.append(str(block.get("text") or ""))
+
+            return "".join(parts)
+
+        return str(content)
+
     def _display_records(self) -> list[dict]:
         """把内存消息转成可持久化、可下发的简单记录。"""
         records: list[dict] = []
@@ -725,6 +776,160 @@ class UserSession:
         except Exception as exc:
             logger.exception(
                 f"user_id={self.user_id} 模型请求失败"
+            )
+
+            del self.messages[history_index:]
+
+            self.send({
+                "type": "error",
+                "message": str(exc),
+            })
+
+    def handle_multimodal_hybrid(
+        self,
+        text: str,
+        images: list[dict] | None = None,
+    ) -> None:
+        """执行一轮多模态推理：文本 + 图片送入模型，流式返回文本。"""
+        if not self.alive:
+            return
+
+        display_text = text.strip() or "请描述这张图片。"
+
+        # RAG 只用文本检索，图片不参与向量检索
+        rag_context = self.rag._build_rag_context(display_text)
+
+        # 永久历史只放文本，避免把 Base64 写进会话文件
+        history_index = len(self.messages)
+        self.messages.append(
+            HumanMessage(content=display_text)
+        )
+
+        # 本轮真正送给模型的消息：把最后一条替换成多模态内容
+        input_messages = list(self.messages)
+        input_messages[-1] = self._build_multimodal_message(
+            text,
+            images,
+        )
+
+        if rag_context:
+            input_messages.insert(
+                len(input_messages) - 1,
+                SystemMessage(
+                    content=(
+                        "以下是与用户问题相关的参考资料，"
+                        "请结合资料回答；若资料与问题无关可忽略：\n\n"
+                        f"{rag_context}"
+                    )
+                ),
+            )
+
+        if not self.send({"type": "response_started"}):
+            del self.messages[history_index:]
+            return
+
+        total_usage = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
+        served_model = None
+        final_state = None
+
+        try:
+            for mode, payload in self.app.stream(
+                {
+                    "messages": input_messages,
+                    "tool_rounds": 0,
+                    "error": None,
+                },
+                config={
+                    "recursion_limit": MAX_TOOL_ROUNDS * 2 + 5,
+                },
+                stream_mode=["messages", "values"],
+            ):
+                if not self.alive:
+                    return
+
+                if mode == "values":
+                    final_state = payload
+                    continue
+
+                if mode != "messages":
+                    continue
+
+                chunk, metadata = payload
+
+                # 只处理 agent 节点的模型输出
+                if metadata.get("langgraph_node") != "agent":
+                    continue
+
+                self._accumulate_usage(chunk, total_usage)
+
+                response_metadata = (
+                    getattr(chunk, "response_metadata", None) or {}
+                )
+                model_name = (
+                    response_metadata.get("model_name")
+                    or response_metadata.get("model")
+                )
+
+                if model_name:
+                    served_model = model_name
+
+                content = chunk.content
+
+                if isinstance(content, str):
+                    delta_text = content
+                else:
+                    delta_text = self._content_to_text(content)
+
+                if delta_text:
+                    if not self._send_delta(delta_text):
+                        return
+
+            if not self.alive:
+                return
+
+            if final_state is None:
+                raise RuntimeError("图执行结束但没有最终状态")
+
+            error_message = final_state.get("error")
+
+            if error_message:
+                logger.warning(
+                    f"user_id={self.user_id} {error_message}"
+                )
+
+                del self.messages[history_index:]
+
+                self.send({
+                    "type": "error",
+                    "message": error_message,
+                })
+                return
+
+            final_message = final_state["messages"][-1]
+
+            if (
+                not isinstance(final_message, AIMessage)
+                or getattr(final_message, "tool_calls", None)
+            ):
+                raise RuntimeError("图执行结束但没有获得最终回答")
+
+            answer_text = self._content_to_text(
+                final_message.content
+            )
+
+            self._finalize_answer(
+                answer_text,
+                total_usage,
+                served_model,
+            )
+
+        except Exception as exc:
+            logger.exception(
+                f"user_id={self.user_id} 多模态模型请求失败"
             )
 
             del self.messages[history_index:]

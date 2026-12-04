@@ -2,13 +2,19 @@
 #include "main_window.h"
 
 #include <QAbstractItemView>
+#include <QBoxLayout>
 #include <QDialog>
+#include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QResizeEvent>
+#include <QScreen>
 #include <QSizePolicy>
 #include <QStackedWidget>
 #include <QTabWidget>
@@ -26,8 +32,18 @@ MainWindow::MainWindow(QWidget *parent)
 {
     setObjectName("mainWindow");
     setWindowTitle("Agent Harness V1.0");
-    resize(1280, 800);
-    setMinimumSize(900, 600);
+    setMinimumSize(320, 480);
+
+    if (QScreen *screen = QGuiApplication::primaryScreen()) {
+        const QRect available = screen->availableGeometry();
+
+        resize(
+            qMin(1280, available.width()),
+            qMin(800, available.height())
+        );
+    } else {
+        resize(1280, 800);
+    }
 
     auto *rootSurface = new QWidget(this);
 
@@ -35,6 +51,8 @@ MainWindow::MainWindow(QWidget *parent)
     rootSurface->setAttribute(Qt::WA_StyledBackground, true);
 
     auto *rootLayout = new QVBoxLayout(rootSurface);
+
+    m_rootLayout = rootLayout;
 
     rootLayout->setContentsMargins(14, 14, 14, 14);
     rootLayout->setSpacing(12);
@@ -82,10 +100,13 @@ MainWindow::MainWindow(QWidget *parent)
     );
 
     auto *connectionLayout =
-        new QHBoxLayout(connectionPanel);
+        new QGridLayout(connectionPanel);
+
+    m_connectionLayout = connectionLayout;
 
     connectionLayout->setContentsMargins(10, 8, 10, 8);
-    connectionLayout->setSpacing(10);
+    connectionLayout->setHorizontalSpacing(10);
+    connectionLayout->setVerticalSpacing(8);
 
     auto *skKeyInput = new QLineEdit(connectionPanel);
 
@@ -93,7 +114,7 @@ MainWindow::MainWindow(QWidget *parent)
     skKeyInput->setPlaceholderText("请输入 sk-key");
     skKeyInput->setEchoMode(QLineEdit::Password);
     skKeyInput->setFixedHeight(34);
-    skKeyInput->setMinimumWidth(320);
+    skKeyInput->setMinimumWidth(0);
     skKeyInput->setSizePolicy(
         QSizePolicy::Expanding,
         QSizePolicy::Fixed
@@ -150,13 +171,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     userIdLabel->setObjectName("userIdLabel");
 
-    connectionLayout->addWidget(skKeyInput);
-    connectionLayout->addWidget(connectButton);
-    connectionLayout->addWidget(disconnectButton);
-    connectionLayout->addWidget(profileButton);
-    connectionLayout->addWidget(logoutButton);
-    connectionLayout->addStretch(1);
-    connectionLayout->addWidget(userIdLabel);
+    // 具体排列由 updateResponsiveLayout() 根据窗口宽度决定
 
 
     // --------------------------------------------------------
@@ -169,6 +184,8 @@ MainWindow::MainWindow(QWidget *parent)
     mainArea->setAttribute(Qt::WA_StyledBackground, true);
 
     auto *mainLayout = new QHBoxLayout(mainArea);
+
+    m_mainLayout = mainLayout;
 
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(12);
@@ -183,6 +200,8 @@ MainWindow::MainWindow(QWidget *parent)
     historyPanel->setObjectName("historyPanel");
     historyPanel->setAttribute(Qt::WA_StyledBackground, true);
     historyPanel->setFixedWidth(240);
+
+    m_historyPanel = historyPanel;
 
     auto *historyLayout = new QVBoxLayout(historyPanel);
 
@@ -275,6 +294,8 @@ MainWindow::MainWindow(QWidget *parent)
 
     auto *homeLayout = new QVBoxLayout(homeCanvas);
 
+    m_homeLayout = homeLayout;
+
     homeLayout->setContentsMargins(28, 28, 28, 24);
     homeLayout->setSpacing(14);
 
@@ -307,6 +328,19 @@ MainWindow::MainWindow(QWidget *parent)
     composerLayout->setContentsMargins(16, 12, 16, 12);
     composerLayout->setSpacing(10);
 
+    auto *attachmentBar = new QWidget(composerPanel);
+
+    attachmentBar->setObjectName("attachmentBar");
+    attachmentBar->setAttribute(Qt::WA_StyledBackground, true);
+    attachmentBar->hide();
+
+    auto *attachmentLayout = new QHBoxLayout(attachmentBar);
+
+    attachmentLayout->setContentsMargins(0, 0, 0, 0);
+    attachmentLayout->setSpacing(8);
+
+    composerLayout->addWidget(attachmentBar);
+
     auto *messageInput = new QPlainTextEdit(composerPanel);
 
     messageInput->setObjectName("messageInput");
@@ -321,6 +355,15 @@ MainWindow::MainWindow(QWidget *parent)
     auto *buttonLayout = new QHBoxLayout();
 
     buttonLayout->addStretch(1);
+
+    auto *attachButton = new QPushButton("+", composerPanel);
+
+    attachButton->setObjectName("attachButton");
+    attachButton->setCursor(Qt::PointingHandCursor);
+    attachButton->setFixedSize(36, 36);
+    attachButton->setToolTip("添加图片");
+
+    buttonLayout->addWidget(attachButton);
 
     auto *sendButton = new QPushButton(
         "发送",
@@ -375,7 +418,14 @@ MainWindow::MainWindow(QWidget *parent)
 
     authCard->setObjectName("authCard");
     authCard->setAttribute(Qt::WA_StyledBackground, true);
-    authCard->setFixedWidth(470);
+    authCard->setMinimumWidth(0);
+    authCard->setMaximumWidth(470);
+    authCard->setSizePolicy(
+        QSizePolicy::Expanding,
+        QSizePolicy::Preferred
+    );
+
+    m_authCard = authCard;
 
     auto *authCardLayout = new QVBoxLayout(authCard);
 
@@ -673,6 +723,9 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui.messageInput = messageInput;
     m_ui.chatView = chatView;
 
+    m_ui.attachButton = attachButton;
+    m_ui.attachmentBar = attachmentBar;
+
     m_ui.newConversationButton = newConversationButton;
     m_ui.refreshHistoryButton = refreshHistoryButton;
     m_ui.saveConversationButton = saveConversationButton;
@@ -709,6 +762,153 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui.profileChangePasswordButton = profileChangePasswordButton;
     m_ui.profileCloseButton = profileCloseButton;
     m_ui.profileStatusLabel = profileStatusLabel;
+
+    updateResponsiveLayout();
+}
+
+
+void MainWindow::resizeEvent(QResizeEvent *event)
+{
+    QMainWindow::resizeEvent(event);
+    updateResponsiveLayout();
+}
+
+
+void MainWindow::applyConnectionLayout(bool compact)
+{
+    if (!m_connectionLayout) {
+        return;
+    }
+
+    while (QLayoutItem *item = m_connectionLayout->takeAt(0)) {
+        delete item;
+    }
+
+    for (int column = 0; column < 6; ++column) {
+        m_connectionLayout->setColumnStretch(column, 0);
+    }
+
+    if (compact) {
+        m_connectionLayout->addWidget(
+            m_ui.skKeyInput,
+            0,
+            0,
+            1,
+            3
+        );
+        m_connectionLayout->addWidget(
+            m_ui.connectButton,
+            1,
+            0
+        );
+        m_connectionLayout->addWidget(
+            m_ui.disconnectButton,
+            1,
+            1
+        );
+        m_connectionLayout->addWidget(
+            m_ui.profileButton,
+            1,
+            2
+        );
+        m_connectionLayout->addWidget(
+            m_ui.logoutButton,
+            2,
+            0
+        );
+        m_connectionLayout->addWidget(
+            m_ui.userIdLabel,
+            2,
+            1,
+            1,
+            2
+        );
+
+        for (int column = 0; column < 3; ++column) {
+            m_connectionLayout->setColumnStretch(column, 1);
+        }
+
+        return;
+    }
+
+    m_connectionLayout->addWidget(m_ui.skKeyInput, 0, 0);
+    m_connectionLayout->addWidget(m_ui.connectButton, 0, 1);
+    m_connectionLayout->addWidget(
+        m_ui.disconnectButton,
+        0,
+        2
+    );
+    m_connectionLayout->addWidget(m_ui.profileButton, 0, 3);
+    m_connectionLayout->addWidget(m_ui.logoutButton, 0, 4);
+    m_connectionLayout->addWidget(m_ui.userIdLabel, 0, 5);
+    m_connectionLayout->setColumnStretch(0, 1);
+}
+
+
+void MainWindow::updateResponsiveLayout()
+{
+    // 构造过程中 resizeEvent 可能先于控件引用赋值触发
+    if (!m_ui.skKeyInput) {
+        return;
+    }
+
+    const bool compact = width() < 760;
+
+    if (m_layoutApplied && compact == m_compact) {
+        return;
+    }
+
+    m_compact = compact;
+    m_layoutApplied = true;
+
+    applyConnectionLayout(compact);
+
+    if (m_mainLayout) {
+        m_mainLayout->setDirection(
+            compact
+                ? QBoxLayout::TopToBottom
+                : QBoxLayout::LeftToRight
+        );
+        m_mainLayout->setSpacing(compact ? 8 : 12);
+    }
+
+    if (m_rootLayout) {
+        m_rootLayout->setContentsMargins(
+            compact ? 8 : 14,
+            compact ? 8 : 14,
+            compact ? 8 : 14,
+            compact ? 8 : 14
+        );
+        m_rootLayout->setSpacing(compact ? 8 : 12);
+    }
+
+    if (m_homeLayout) {
+        m_homeLayout->setContentsMargins(
+            compact ? 12 : 28,
+            compact ? 12 : 28,
+            compact ? 12 : 28,
+            compact ? 10 : 24
+        );
+        m_homeLayout->setSpacing(compact ? 10 : 14);
+    }
+
+    if (m_historyPanel) {
+        if (compact) {
+            m_historyPanel->setMinimumWidth(0);
+            m_historyPanel->setMaximumWidth(QWIDGETSIZE_MAX);
+            m_historyPanel->setFixedHeight(150);
+        } else {
+            m_historyPanel->setMinimumHeight(0);
+            m_historyPanel->setMaximumHeight(QWIDGETSIZE_MAX);
+            m_historyPanel->setFixedWidth(240);
+        }
+    }
+
+    if (m_authCard) {
+        m_authCard->setMaximumWidth(
+            compact ? QWIDGETSIZE_MAX : 470
+        );
+    }
 }
 
 

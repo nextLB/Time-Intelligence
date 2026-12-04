@@ -432,5 +432,39 @@ void applyDarkTheme(QApplication &app)
             color: #718078;
             background-color: #293B3A;
         }
+
+        QPushButton#attachButton {
+            color: #DCE5EE;
+            background-color: #1A2632;
+            border: 1px solid #344454;
+            border-radius: 8px;
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        QPushButton#attachButton:hover {
+            background-color: #223142;
+        }
+
+        QWidget#attachmentBar {
+            background-color: transparent;
+        }
+
+        QWidget#attachmentThumb {
+            background-color: #0B1016;
+            border: 1px solid #344454;
+            border-radius: 8px;
+        }
+
+        QPushButton#attachmentRemove {
+            color: #9FB0C0;
+            background-color: transparent;
+            border: none;
+            font-size: 12px;
+        }
+
+        QPushButton#attachmentRemove:hover {
+            color: #FF6B7A;
+        }
     )");
 }

@@ -4,16 +4,30 @@
 
 #include <QByteArray>
 #include <QJsonObject>
+#include <QList>
 #include <QObject>
+#include <QPixmap>
 #include <QString>
 
 #include "backend_event_handler.h"
 #include "main_window.h"
 
 class QEvent;
+class QImage;
 class QJsonObject;
 class QListWidgetItem;
+class QMimeData;
 class QTcpSocket;
+
+
+// 待发送的图片附件（Base64 与缩略图）
+struct PendingImage {
+    QString name;
+    QString mime;
+    QByteArray dataBase64;
+    int byteSize = 0;
+    QPixmap thumbnail;
+};
 
 
 // 负责与 Python 引擎建立 TCP 连接并收发 JSONL 协议
@@ -54,6 +68,13 @@ private:
     void onSaveConversationClicked();
     void onConversationSelected(QListWidgetItem *item);
 
+    void onPickImages();
+    void addImageFile(const QString &path);
+    void addImageData(const QImage &image, const QString &name);
+    void addImageFromMime(const QMimeData *mime);
+    void renderAttachments();
+    void clearAttachments();
+
     void sendAuthRequest(const QJsonObject &request);
 
     void onSocketConnected();
@@ -76,6 +97,7 @@ private:
     bool m_socketFailureNotified = false;
     bool m_imeComposing = false;
     QJsonObject m_pendingAuthRequest;
+    QList<PendingImage> m_pendingImages;
 };
 
 #endif // BACKEND_CONTROLLER_H

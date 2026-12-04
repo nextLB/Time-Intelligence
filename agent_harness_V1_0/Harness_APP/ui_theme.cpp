@@ -85,6 +85,38 @@ void applyDarkTheme(QApplication &app)
             font-weight: 600;
         }
 
+        /* 手机顶栏：历史 / 标题 / 设置 */
+        QWidget#chatTopBar {
+            background-color: transparent;
+        }
+
+        QLabel#phoneTitleLabel {
+            color: #E6EDF3;
+            background-color: transparent;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        QPushButton#phoneHistoryButton,
+        QPushButton#phoneSettingsButton {
+            color: #DCE5EE;
+            background-color: #1A2632;
+            border: 1px solid #344454;
+            border-radius: 6px;
+            padding: 2px 10px;
+            font-size: 12px;
+        }
+
+        QPushButton#phoneHistoryButton:hover,
+        QPushButton#phoneSettingsButton:hover {
+            background-color: #223142;
+        }
+
+        QPushButton#phoneHistoryButton:pressed,
+        QPushButton#phoneSettingsButton:pressed {
+            background-color: #17212C;
+        }
+
         QWidget#connectionPanel {
             background-color: #111923;
             border: 1px solid #344454;

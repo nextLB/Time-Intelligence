@@ -37,27 +37,37 @@ void setAccountLabel(
     const BackendState &state
 )
 {
-    if (!ui.userIdLabel) {
-        return;
-    }
+    // 同一份账号状态同时更新两处：
+    //   userIdLabel      —— 桌面/紧凑模式连接面板里的状态
+    //   phoneStatusLabel —— 手机顶栏中间的状态文字
+    QString text;
+    QString phoneText;
 
     if (!state.loggedIn) {
-        ui.userIdLabel->setText("未登录");
-        return;
+        text = "未登录";
+        phoneText = text;
+    } else {
+        const QString name = state.accountUsername.isEmpty()
+            ? state.accountEmail
+            : state.accountUsername;
+
+        if (state.connected && !state.model.isEmpty()) {
+            text = QString("%1 · %2").arg(name).arg(state.model);
+            phoneText = text;
+        } else {
+            text = QString("已登录：%1（未连接）").arg(name);
+            // 手机顶栏空间有限，省略“已登录”前缀。
+            phoneText = QString("%1（未连接）").arg(name);
+        }
     }
 
-    const QString name = state.accountUsername.isEmpty()
-        ? state.accountEmail
-        : state.accountUsername;
+    if (ui.userIdLabel) {
+        ui.userIdLabel->setText(text);
+    }
 
-    if (state.connected && !state.model.isEmpty()) {
-        ui.userIdLabel->setText(
-            QString("%1 · %2").arg(name).arg(state.model)
-        );
-    } else {
-        ui.userIdLabel->setText(
-            QString("已登录：%1（未连接）").arg(name)
-        );
+    if (ui.phoneStatusLabel) {
+        ui.phoneStatusLabel->setText(phoneText);
+        ui.phoneStatusLabel->setToolTip(text);
     }
 }
 

@@ -24,6 +24,9 @@ accounts.db*
 # 编译链接
 build/
 
+# Windows 客户端打包输出
+dist/
+
 # 程序运行
 logs/
 

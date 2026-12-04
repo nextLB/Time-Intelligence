@@ -26,6 +26,9 @@ struct BackendUiRefs {
     QPushButton *disconnectButton = nullptr;
     QPushButton *sendButton = nullptr;
     QLabel *userIdLabel = nullptr;
+
+    // 手机顶栏中间的状态标签（显示用户名/模型，不额外占高度）
+    QLabel *phoneStatusLabel = nullptr;
     QPlainTextEdit *messageInput = nullptr;
     QTextEdit *chatView = nullptr;
 
@@ -87,8 +90,32 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+    // 三档布局：
+    //   Desktop —— Windows 正常窗口，左侧历史 + 右侧聊天
+    //   Compact —— Windows 窄窗口 / 平板，左右布局但历史栏更窄
+    //   Phone   —— 手机，隐藏标题栏和连接面板，历史栏全屏切换
+    enum class LayoutMode
+    {
+        Desktop,
+        Compact,
+        Phone
+    };
+
     void updateResponsiveLayout();
     void applyConnectionLayout(bool compact);
+    void applyLayoutMode(LayoutMode mode);
+
+    // 手机模式下的聊天/历史区域切换
+    void showPhoneChatArea();
+    void showPhoneHistoryArea();
+    void togglePhoneHistory();
+
+    // 手机模式下连接面板的显示/隐藏
+    void setConnectionPanelVisible(bool visible);
+    void toggleConnectionPanel();
+
+    // 更新手机顶栏按钮文字（历史/返回、设置/收起）
+    void updateChatTopBar();
 
     BackendUiRefs m_ui;
 
@@ -96,10 +123,25 @@ private:
     QVBoxLayout *m_homeLayout = nullptr;
     QBoxLayout *m_mainLayout = nullptr;
     QGridLayout *m_connectionLayout = nullptr;
+
+    QWidget *m_titleBar = nullptr;
+    QWidget *m_chatTopBar = nullptr;
+    QWidget *m_connectionPanel = nullptr;
+    QWidget *m_homeCanvas = nullptr;
     QWidget *m_historyPanel = nullptr;
     QWidget *m_authCard = nullptr;
 
-    bool m_compact = false;
+    QVBoxLayout *m_composerLayout = nullptr;
+    QBoxLayout *m_composerRow = nullptr;
+    QPlainTextEdit *m_messageInput = nullptr;
+    QDialog *m_profileDialog = nullptr;
+
+    QPushButton *m_historyToggleButton = nullptr;
+    QPushButton *m_connectionToggleButton = nullptr;
+
+    LayoutMode m_layoutMode = LayoutMode::Desktop;
+    bool m_phoneHistoryVisible = false;
+    bool m_connectionPanelVisible = true;
     bool m_layoutApplied = false;
 };
 

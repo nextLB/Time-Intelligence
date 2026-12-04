@@ -68,6 +68,8 @@ MainWindow::MainWindow(QWidget *parent)
     titleBar->setAttribute(Qt::WA_StyledBackground, true);
     titleBar->setFixedHeight(48);
 
+    m_titleBar = titleBar;
+
     auto *titleBarLayout = new QHBoxLayout(titleBar);
 
     titleBarLayout->setContentsMargins(4, 0, 4, 0);
@@ -98,6 +100,8 @@ MainWindow::MainWindow(QWidget *parent)
         Qt::WA_StyledBackground,
         true
     );
+
+    m_connectionPanel = connectionPanel;
 
     auto *connectionLayout =
         new QGridLayout(connectionPanel);
@@ -292,6 +296,8 @@ MainWindow::MainWindow(QWidget *parent)
     homeCanvas->setObjectName("homeCanvas");
     homeCanvas->setAttribute(Qt::WA_StyledBackground, true);
 
+    m_homeCanvas = homeCanvas;
+
     auto *homeLayout = new QVBoxLayout(homeCanvas);
 
     m_homeLayout = homeLayout;
@@ -325,6 +331,8 @@ MainWindow::MainWindow(QWidget *parent)
 
     auto *composerLayout = new QVBoxLayout(composerPanel);
 
+    m_composerLayout = composerLayout;
+
     composerLayout->setContentsMargins(16, 12, 16, 12);
     composerLayout->setSpacing(10);
 
@@ -342,6 +350,8 @@ MainWindow::MainWindow(QWidget *parent)
     composerLayout->addWidget(attachmentBar);
 
     auto *messageInput = new QPlainTextEdit(composerPanel);
+
+    m_messageInput = messageInput;
 
     messageInput->setObjectName("messageInput");
     messageInput->setPlaceholderText(
@@ -381,6 +391,8 @@ MainWindow::MainWindow(QWidget *parent)
     composerLayout->addLayout(buttonLayout);
 
     auto *composerRow = new QHBoxLayout();
+
+    m_composerRow = composerRow;
 
     composerRow->addStretch(1);
     composerRow->addWidget(composerPanel);
@@ -576,6 +588,53 @@ MainWindow::MainWindow(QWidget *parent)
 
     chatLayout->setContentsMargins(0, 0, 0, 0);
     chatLayout->setSpacing(12);
+
+    // 手机顶栏：历史 / 标题 / 连接设置。
+    // 桌面和紧凑模式隐藏，不占用高度。
+    auto *chatTopBar = new QWidget(chatPage);
+
+    chatTopBar->setObjectName("chatTopBar");
+    chatTopBar->setAttribute(Qt::WA_StyledBackground, true);
+    chatTopBar->setFixedHeight(34);
+
+    m_chatTopBar = chatTopBar;
+
+    auto *chatTopLayout = new QHBoxLayout(chatTopBar);
+
+    chatTopLayout->setContentsMargins(0, 0, 0, 0);
+    chatTopLayout->setSpacing(6);
+
+    auto *historyToggleButton = new QPushButton("历史", chatTopBar);
+
+    historyToggleButton->setObjectName("phoneHistoryButton");
+    historyToggleButton->setFixedHeight(28);
+    historyToggleButton->setMinimumWidth(56);
+    historyToggleButton->setCursor(Qt::PointingHandCursor);
+
+    auto *phoneTitleLabel = new QLabel("Harness", chatTopBar);
+
+    phoneTitleLabel->setObjectName("phoneTitleLabel");
+    phoneTitleLabel->setAlignment(Qt::AlignCenter);
+
+    auto *connectionToggleButton = new QPushButton("设置", chatTopBar);
+
+    connectionToggleButton->setObjectName("phoneSettingsButton");
+    connectionToggleButton->setFixedHeight(28);
+    connectionToggleButton->setMinimumWidth(56);
+    connectionToggleButton->setCursor(Qt::PointingHandCursor);
+
+    m_historyToggleButton = historyToggleButton;
+    m_connectionToggleButton = connectionToggleButton;
+
+    chatTopLayout->addWidget(historyToggleButton);
+    chatTopLayout->addStretch(1);
+    chatTopLayout->addWidget(phoneTitleLabel);
+    chatTopLayout->addStretch(1);
+    chatTopLayout->addWidget(connectionToggleButton);
+
+    chatTopBar->hide();
+
+    chatLayout->addWidget(chatTopBar);
     chatLayout->addWidget(connectionPanel);
     chatLayout->addWidget(mainArea, 1);
 
@@ -599,6 +658,8 @@ MainWindow::MainWindow(QWidget *parent)
     profileDialog->setWindowTitle("个人信息");
     profileDialog->setModal(true);
     profileDialog->setFixedWidth(420);
+
+    m_profileDialog = profileDialog;
 
     auto *profileLayout = new QVBoxLayout(profileDialog);
 
@@ -720,6 +781,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui.disconnectButton = disconnectButton;
     m_ui.sendButton = sendButton;
     m_ui.userIdLabel = userIdLabel;
+    m_ui.phoneStatusLabel = phoneTitleLabel;
     m_ui.messageInput = messageInput;
     m_ui.chatView = chatView;
 
@@ -762,6 +824,78 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui.profileChangePasswordButton = profileChangePasswordButton;
     m_ui.profileCloseButton = profileCloseButton;
     m_ui.profileStatusLabel = profileStatusLabel;
+
+    // --------------------------------------------------------
+    // 手机布局交互
+    // --------------------------------------------------------
+
+    QObject::connect(
+        historyToggleButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { togglePhoneHistory(); }
+    );
+
+    QObject::connect(
+        connectionToggleButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { toggleConnectionPanel(); }
+    );
+
+    // 点击历史会话后自动回到聊天区（手机模式）
+    QObject::connect(
+        conversationList,
+        &QListWidget::itemClicked,
+        this,
+        [this](QListWidgetItem *) {
+            if (m_layoutMode == LayoutMode::Phone &&
+                m_phoneHistoryVisible) {
+                showPhoneChatArea();
+            }
+        }
+    );
+
+    // 新建对话后自动回到聊天区（手机模式）
+    QObject::connect(
+        newConversationButton,
+        &QPushButton::clicked,
+        this,
+        [this]() {
+            if (m_layoutMode == LayoutMode::Phone &&
+                m_phoneHistoryVisible) {
+                showPhoneChatArea();
+            }
+        }
+    );
+
+    // 手机模式下点击“连接”且 sk-key 非空时，自动收起连接面板，
+    // 把空间让给聊天区。
+    QObject::connect(
+        connectButton,
+        &QPushButton::clicked,
+        this,
+        [this, skKeyInput]() {
+            if (m_layoutMode == LayoutMode::Phone &&
+                !skKeyInput->text().trimmed().isEmpty()) {
+                setConnectionPanelVisible(false);
+            }
+        }
+    );
+
+    // 从登录页回到聊天页时，重新显示连接面板，
+    // 保证用户能看到 sk-key 输入框。
+    QObject::connect(
+        pages,
+        &QStackedWidget::currentChanged,
+        this,
+        [this](int) {
+            if (m_ui.pages &&
+                m_ui.pages->currentWidget() == m_ui.chatPage) {
+                setConnectionPanelVisible(true);
+            }
+        }
+    );
 
     updateResponsiveLayout();
 }
@@ -845,6 +979,270 @@ void MainWindow::applyConnectionLayout(bool compact)
 }
 
 
+void MainWindow::showPhoneChatArea()
+{
+    if (m_layoutMode != LayoutMode::Phone) {
+        return;
+    }
+
+    m_phoneHistoryVisible = false;
+
+    if (m_historyPanel) {
+        m_historyPanel->hide();
+    }
+
+    if (m_homeCanvas) {
+        m_homeCanvas->show();
+    }
+
+    if (m_mainLayout) {
+        m_mainLayout->setStretch(0, 0);
+        m_mainLayout->setStretch(1, 1);
+    }
+
+    updateChatTopBar();
+}
+
+
+void MainWindow::showPhoneHistoryArea()
+{
+    if (m_layoutMode != LayoutMode::Phone) {
+        return;
+    }
+
+    m_phoneHistoryVisible = true;
+
+    if (m_homeCanvas) {
+        m_homeCanvas->hide();
+    }
+
+    if (m_historyPanel) {
+        m_historyPanel->setMinimumWidth(0);
+        m_historyPanel->setMaximumWidth(QWIDGETSIZE_MAX);
+        m_historyPanel->setMinimumHeight(0);
+        m_historyPanel->setMaximumHeight(QWIDGETSIZE_MAX);
+        m_historyPanel->show();
+    }
+
+    if (m_mainLayout) {
+        m_mainLayout->setStretch(0, 1);
+        m_mainLayout->setStretch(1, 0);
+    }
+
+    updateChatTopBar();
+}
+
+
+void MainWindow::togglePhoneHistory()
+{
+    if (m_layoutMode != LayoutMode::Phone) {
+        return;
+    }
+
+    if (m_phoneHistoryVisible) {
+        showPhoneChatArea();
+    } else {
+        showPhoneHistoryArea();
+    }
+}
+
+
+void MainWindow::setConnectionPanelVisible(bool visible)
+{
+    m_connectionPanelVisible = visible;
+
+    if (m_connectionPanel) {
+        m_connectionPanel->setVisible(
+            m_layoutMode == LayoutMode::Phone ? visible : true
+        );
+    }
+
+    updateChatTopBar();
+}
+
+
+void MainWindow::toggleConnectionPanel()
+{
+    if (m_layoutMode != LayoutMode::Phone) {
+        return;
+    }
+
+    setConnectionPanelVisible(!m_connectionPanelVisible);
+}
+
+
+void MainWindow::updateChatTopBar()
+{
+    if (m_historyToggleButton) {
+        m_historyToggleButton->setText(
+            m_phoneHistoryVisible ? "返回" : "历史"
+        );
+    }
+
+    if (m_connectionToggleButton) {
+        m_connectionToggleButton->setText(
+            m_connectionPanelVisible ? "收起" : "设置"
+        );
+    }
+}
+
+
+void MainWindow::applyLayoutMode(LayoutMode mode)
+{
+    const bool phone = (mode == LayoutMode::Phone);
+    const bool compact = (mode == LayoutMode::Compact);
+
+    m_layoutMode = mode;
+
+    // 根布局边距
+    if (m_rootLayout) {
+        const int margin = phone ? 6 : (compact ? 8 : 14);
+
+        m_rootLayout->setContentsMargins(
+            margin, margin, margin, margin
+        );
+        m_rootLayout->setSpacing(
+            phone ? 6 : (compact ? 8 : 12)
+        );
+    }
+
+    // 标题栏：手机隐藏，紧凑模式略矮
+    if (m_titleBar) {
+        m_titleBar->setVisible(!phone);
+        m_titleBar->setFixedHeight(compact ? 40 : 48);
+    }
+
+    if (m_chatTopBar) {
+        m_chatTopBar->setVisible(phone);
+    }
+
+    // 连接面板：桌面单行，紧凑/手机三行紧凑网格
+    applyConnectionLayout(mode != LayoutMode::Desktop);
+
+    if (m_connectionPanel) {
+        m_connectionPanel->setVisible(
+            phone ? m_connectionPanelVisible : true
+        );
+    }
+
+    // 主区域始终左右排列；手机通过隐藏其中一侧实现全屏切换
+    if (m_mainLayout) {
+        m_mainLayout->setDirection(QBoxLayout::LeftToRight);
+        m_mainLayout->setSpacing(
+            phone ? 8 : (compact ? 10 : 12)
+        );
+    }
+
+    if (phone) {
+        // 手机：默认聊天区，历史栏隐藏且不固定尺寸
+        m_phoneHistoryVisible = false;
+
+        if (m_historyPanel) {
+            m_historyPanel->setMinimumWidth(0);
+            m_historyPanel->setMaximumWidth(QWIDGETSIZE_MAX);
+            m_historyPanel->setMinimumHeight(0);
+            m_historyPanel->setMaximumHeight(QWIDGETSIZE_MAX);
+            m_historyPanel->hide();
+        }
+
+        if (m_homeCanvas) {
+            m_homeCanvas->show();
+        }
+
+        if (m_mainLayout) {
+            m_mainLayout->setStretch(0, 0);
+            m_mainLayout->setStretch(1, 1);
+        }
+    } else {
+        // 桌面/紧凑：历史栏常驻左侧
+        m_phoneHistoryVisible = false;
+
+        if (m_historyPanel) {
+            m_historyPanel->setMinimumHeight(0);
+            m_historyPanel->setMaximumHeight(QWIDGETSIZE_MAX);
+            m_historyPanel->setFixedWidth(
+                mode == LayoutMode::Desktop ? 240 : 200
+            );
+            m_historyPanel->show();
+        }
+
+        if (m_homeCanvas) {
+            m_homeCanvas->show();
+        }
+
+        if (m_mainLayout) {
+            m_mainLayout->setStretch(0, 0);
+            m_mainLayout->setStretch(1, 1);
+        }
+    }
+
+    // 聊天区边距
+    if (m_homeLayout) {
+        const int side = phone ? 8 : (compact ? 12 : 28);
+        const int top = phone ? 8 : (compact ? 12 : 28);
+        const int bottom = phone ? 6 : (compact ? 10 : 24);
+
+        m_homeLayout->setContentsMargins(side, top, side, bottom);
+        m_homeLayout->setSpacing(
+            phone ? 8 : (compact ? 10 : 14)
+        );
+    }
+
+    // 输入区：手机上更紧凑
+    if (m_composerLayout) {
+        if (phone) {
+            m_composerLayout->setContentsMargins(10, 8, 10, 8);
+            m_composerLayout->setSpacing(8);
+        } else if (compact) {
+            m_composerLayout->setContentsMargins(14, 10, 14, 10);
+            m_composerLayout->setSpacing(10);
+        } else {
+            m_composerLayout->setContentsMargins(16, 12, 16, 12);
+            m_composerLayout->setSpacing(10);
+        }
+    }
+
+    // 桌面保持居中；手机/紧凑模式让输入面板占满宽度，
+    // 避免窄屏两侧留下过多空白。
+    if (m_composerRow) {
+        const bool wideComposer = (mode != LayoutMode::Desktop);
+
+        m_composerRow->setStretch(0, wideComposer ? 0 : 1);
+        m_composerRow->setStretch(1, wideComposer ? 1 : 0);
+        m_composerRow->setStretch(2, wideComposer ? 0 : 1);
+    }
+
+    if (m_messageInput) {
+        m_messageInput->setFixedHeight(
+            phone ? 60 : (compact ? 70 : 82)
+        );
+    }
+
+    if (m_ui.sendButton) {
+        m_ui.sendButton->setFixedHeight(phone ? 40 : 36);
+    }
+
+    if (m_ui.attachButton) {
+        const int size = phone ? 40 : 36;
+        m_ui.attachButton->setFixedSize(size, size);
+    }
+
+    // 登录卡片：桌面限制宽度，窄屏允许铺满
+    if (m_authCard) {
+        m_authCard->setMaximumWidth(
+            mode == LayoutMode::Desktop ? 470 : QWIDGETSIZE_MAX
+        );
+    }
+
+    // 把连接面板状态应用到界面
+    setConnectionPanelVisible(
+        phone ? m_connectionPanelVisible : true
+    );
+
+    updateChatTopBar();
+}
+
+
 void MainWindow::updateResponsiveLayout()
 {
     // 构造过程中 resizeEvent 可能先于控件引用赋值触发
@@ -852,63 +1250,44 @@ void MainWindow::updateResponsiveLayout()
         return;
     }
 
-    const bool compact = width() < 760;
+    // 个人信息弹窗宽度跟随屏幕，避免固定 420 在手机上被裁切
+    if (m_profileDialog) {
+        int screenWidth = width();
 
-    if (m_layoutApplied && compact == m_compact) {
+        if (QScreen *screen = QGuiApplication::primaryScreen()) {
+            screenWidth = screen->availableGeometry().width();
+        }
+
+        const int dialogWidth = qMax(
+            300,
+            qMin(420, screenWidth - 32)
+        );
+
+        m_profileDialog->setFixedWidth(dialogWidth);
+    }
+
+    const bool isAndroid = QGuiApplication::platformName()
+        .contains(QStringLiteral("android"), Qt::CaseInsensitive);
+
+    const bool phone =
+        width() < 600 ||
+        height() < 480 ||
+        (isAndroid && width() < 700);
+
+    LayoutMode mode = LayoutMode::Desktop;
+
+    if (phone) {
+        mode = LayoutMode::Phone;
+    } else if (width() < 900 || height() < 600) {
+        mode = LayoutMode::Compact;
+    }
+
+    if (m_layoutApplied && mode == m_layoutMode) {
         return;
     }
 
-    m_compact = compact;
     m_layoutApplied = true;
-
-    applyConnectionLayout(compact);
-
-    if (m_mainLayout) {
-        m_mainLayout->setDirection(
-            compact
-                ? QBoxLayout::TopToBottom
-                : QBoxLayout::LeftToRight
-        );
-        m_mainLayout->setSpacing(compact ? 8 : 12);
-    }
-
-    if (m_rootLayout) {
-        m_rootLayout->setContentsMargins(
-            compact ? 8 : 14,
-            compact ? 8 : 14,
-            compact ? 8 : 14,
-            compact ? 8 : 14
-        );
-        m_rootLayout->setSpacing(compact ? 8 : 12);
-    }
-
-    if (m_homeLayout) {
-        m_homeLayout->setContentsMargins(
-            compact ? 12 : 28,
-            compact ? 12 : 28,
-            compact ? 12 : 28,
-            compact ? 10 : 24
-        );
-        m_homeLayout->setSpacing(compact ? 10 : 14);
-    }
-
-    if (m_historyPanel) {
-        if (compact) {
-            m_historyPanel->setMinimumWidth(0);
-            m_historyPanel->setMaximumWidth(QWIDGETSIZE_MAX);
-            m_historyPanel->setFixedHeight(150);
-        } else {
-            m_historyPanel->setMinimumHeight(0);
-            m_historyPanel->setMaximumHeight(QWIDGETSIZE_MAX);
-            m_historyPanel->setFixedWidth(240);
-        }
-    }
-
-    if (m_authCard) {
-        m_authCard->setMaximumWidth(
-            compact ? QWIDGETSIZE_MAX : 470
-        );
-    }
+    applyLayoutMode(mode);
 }
 
 

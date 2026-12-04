@@ -21,6 +21,7 @@
 #include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonParseError>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -61,7 +62,8 @@ BackendController::BackendController(
     : QObject(parent),
       m_socket(new QTcpSocket(this)),
       m_host(host),
-      m_port(port)
+      m_port(port),
+      m_localTools(this)
 {
     QObject::connect(
         m_socket,
@@ -89,6 +91,24 @@ BackendController::BackendController(
         &QTcpSocket::errorOccurred,
         this,
         [this]() { onSocketError(); }
+    );
+
+    QObject::connect(
+        &m_localTools,
+        &LocalToolExecutor::output,
+        this,
+        [this](const QString &callId, const QString &chunk, bool isStderr) {
+            appendToolCallOutput(m_ui, m_state, callId, chunk, isStderr);
+        }
+    );
+
+    QObject::connect(
+        &m_localTools,
+        &LocalToolExecutor::finished,
+        this,
+        [this](const QString &callId, const QJsonObject &result) {
+            onLocalToolFinished(callId, result);
+        }
     );
 }
 
@@ -1187,6 +1207,21 @@ void BackendController::onReadyRead()
     processJsonlBuffer(
         m_buffer,
         [this](const QByteArray &line) {
+            QJsonParseError parseError;
+            const QJsonDocument doc =
+                QJsonDocument::fromJson(line, &parseError);
+
+            if (parseError.error == QJsonParseError::NoError &&
+                doc.isObject()) {
+
+                const QJsonObject obj = doc.object();
+
+                if (obj.value("type").toString() == "tool_call_request") {
+                    onToolCallRequest(obj);
+                    return;
+                }
+            }
+
             handleBackendEvent(line, m_ui, m_state);
         }
     );
@@ -1249,6 +1284,83 @@ void BackendController::onSocketError()
 }
 
 
+
+
+void BackendController::onToolCallRequest(const QJsonObject &event)
+{
+    const QString callId = event.value("call_id").toString().trimmed();
+    const QString name = event.value("name").toString().trimmed();
+    const QJsonObject args = event.value("args").toObject();
+
+    if (callId.isEmpty() || name.isEmpty()) {
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "收到非法 tool_call_request",
+            "#FF6B7A"
+        );
+        return;
+    }
+
+    beginToolCallBlock(m_ui, m_state, callId, name, args);
+
+    if (name == "run_windows_command") {
+        const QString cmd = args.value("command").toString();
+
+        const auto answer = QMessageBox::question(
+            m_ui.chatView,
+            QStringLiteral("执行本地命令"),
+            QStringLiteral(
+                "模型请求在本机执行 PowerShell 命令：\n\n%1\n\n是否允许？"
+            ).arg(cmd),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No
+        );
+
+        if (answer != QMessageBox::Yes) {
+            if (m_state.toolBlocks.contains(callId)) {
+                m_state.toolBlocks[callId].status = "denied";
+            }
+
+            QJsonObject denied;
+
+            denied.insert("ok", false);
+            denied.insert("exit_code", -1);
+            denied.insert("timed_out", false);
+            denied.insert("duration_ms", 0);
+            denied.insert("cwd", "");
+            denied.insert("stdout", "");
+            denied.insert("stderr", "用户拒绝执行该命令");
+
+            onLocalToolFinished(callId, denied);
+            return;
+        }
+    }
+
+    m_localTools.execute(callId, name, args);
+}
+
+
+void BackendController::onLocalToolFinished(
+    const QString &callId,
+    const QJsonObject &result
+)
+{
+    finishToolCallBlock(m_ui, m_state, callId, result);
+
+    QJsonObject request;
+
+    request.insert("type", "tool_call_result");
+    request.insert("user_id", m_state.userId);
+    request.insert("sk-key", m_state.skKey);
+    request.insert("call_id", callId);
+
+    for (auto it = result.begin(); it != result.end(); ++it) {
+        request.insert(it.key(), it.value());
+    }
+
+    sendRequest(request);
+}
 // ============================================================
 // 请求发送
 // ============================================================

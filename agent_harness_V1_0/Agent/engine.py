@@ -396,6 +396,13 @@ class AgentEngine:
                             session,
                         )
 
+                    elif request_type == "tool_call_result":
+                        self._handle_tool_call_result(
+                            conn,
+                            request,
+                            session,
+                        )
+
                     elif request_type == "history_list":
                         self._handle_history_list(
                             conn,
@@ -926,44 +933,30 @@ class AgentEngine:
         request: dict,
         session: UserSession | None,
     ) -> None:
-        if session is None:
-            _send_event(
-                conn,
-                {
-                    "type": "error",
-                    "message": "尚未建立连接",
-                },
-            )
-            return
-
-        user_id = request.get("user_id")
-        sk_key = request.get("sk-key")
-
-        if user_id != session.user_id or sk_key != session.sk_key:
-            _send_event(
-                conn,
-                {
-                    "type": "error",
-                    "user_id": session.user_id,
-                    "message": "身份校验失败",
-                },
-            )
+        if not self._check_identity(conn, request, session):
             return
 
         text = request.get("text")
 
         if not isinstance(text, str) or not text.strip():
-            _send_event(
-                conn,
-                {
-                    "type": "error",
-                    "user_id": session.user_id,
-                    "message": "text 为空",
-                },
-            )
+            session.send({
+                "type": "error",
+                "message": "text 为空",
+            })
             return
 
-        session.handle_chat(text.strip())
+        if not session.try_begin_infer():
+            session.send({
+                "type": "error",
+                "message": "当前正在生成，请稍后再试",
+            })
+            return
+
+        threading.Thread(
+            target=session.run_chat,
+            args=(text.strip(),),
+            daemon=True,
+        ).start()
 
     def _handle_multimodal_hybrid(
         self,
@@ -1085,10 +1078,18 @@ class AgentEngine:
             )
 
         if MULTIMODAL_INFER_ENABLED:
-            session.handle_multimodal_hybrid(
-                text,
-                forward_images,
-            )
+            if not session.try_begin_infer():
+                session.send({
+                    "type": "error",
+                    "message": "当前正在生成，请稍后再试",
+                })
+                return
+
+            threading.Thread(
+                target=session.run_multimodal_hybrid,
+                args=(text, forward_images),
+                daemon=True,
+            ).start()
             return
 
         session.send({
@@ -1099,6 +1100,46 @@ class AgentEngine:
             "images": summaries,
         })
 
+
+
+    def _handle_tool_call_result(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> None:
+        if not self._check_identity(conn, request, session):
+            return
+
+        call_id = request.get("call_id")
+
+        if not isinstance(call_id, str) or not call_id.strip():
+            session.send({
+                "type": "error",
+                "message": "tool_call_result 缺少 call_id",
+            })
+            return
+
+        payload = {
+            "ok": bool(request.get("ok")),
+            "exit_code": request.get("exit_code"),
+            "timed_out": bool(request.get("timed_out")),
+            "duration_ms": request.get("duration_ms"),
+            "cwd": str(request.get("cwd") or ""),
+            "stdout": str(request.get("stdout") or ""),
+            "stderr": str(request.get("stderr") or ""),
+        }
+
+        found = session.resolve_client_tool_result(
+            call_id.strip(),
+            payload,
+        )
+
+        if not found:
+            logger.warning(
+                f"user_id={session.user_id} "
+                f"未匹配的 tool_call_result: {call_id}"
+            )
     # --------------------------------------------------------
     # 历史会话请求
     # --------------------------------------------------------

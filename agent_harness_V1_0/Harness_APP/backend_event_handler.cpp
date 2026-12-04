@@ -558,6 +558,19 @@ static void resetAssistantRenderState(BackendState &state)
 }
 
 
+static void resetToolRenderState(BackendState &state)
+{
+    if (state.toolRenderTimer) {
+        state.toolRenderTimer->stop();
+    }
+
+    state.toolRenderDirty = false;
+    state.toolRenderCallId.clear();
+    state.activeToolCallId.clear();
+    state.toolBlocks.clear();
+}
+
+
 static void renderHistoryMessages(
     const BackendUiRefs &ui,
     BackendState &state,
@@ -740,6 +753,280 @@ static void scheduleAssistantRender(
     }
 }
 
+
+
+static void renderToolBlock(
+    QTextEdit *chatView,
+    BackendState &state,
+    const QString &callId
+)
+{
+    if (!chatView || !state.toolBlocks.contains(callId)) {
+        return;
+    }
+
+    ToolRenderState &ts = state.toolBlocks[callId];
+
+    if (ts.blockPos < 0 || state.activeToolCallId != callId) {
+        return;
+    }
+
+    chatView->setUpdatesEnabled(false);
+
+    QTextCursor cursor(chatView->document());
+
+    cursor.setPosition(ts.blockPos);
+    cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+    cursor.removeSelectedText();
+
+    QTextCharFormat dim;
+    dim.setForeground(QColor("#9FB0C0"));
+
+    QTextCharFormat label;
+    label.setForeground(QColor("#F2C97D"));
+    label.setFontWeight(QFont::Bold);
+
+    QTextCharFormat cmdFmt;
+    cmdFmt.setFontFamilies({QStringLiteral("Consolas")});
+    cmdFmt.setForeground(QColor("#E6EDF3"));
+    cmdFmt.setBackground(QColor("#0B1016"));
+
+    QTextCharFormat outFmt;
+    outFmt.setFontFamilies({QStringLiteral("Consolas")});
+    outFmt.setForeground(QColor("#C9D1D9"));
+
+    QTextCharFormat okFmt;
+    okFmt.setForeground(QColor("#69D8C4"));
+    okFmt.setFontWeight(QFont::Bold);
+
+    QTextCharFormat badFmt;
+    badFmt.setForeground(QColor("#FF6B7A"));
+    badFmt.setFontWeight(QFont::Bold);
+
+    cursor.insertText(QStringLiteral("┌─ 工具调用 "), dim);
+    cursor.insertText(ts.name, label);
+    cursor.insertText(QStringLiteral("\n"), dim);
+
+    if (!ts.command.isEmpty()) {
+        cursor.insertText(QStringLiteral("│ $ "), dim);
+        cursor.insertText(ts.command + QStringLiteral("\n"), cmdFmt);
+    }
+
+    cursor.insertText(QStringLiteral("│ 状态: "), dim);
+
+    if (ts.status == "running") {
+        cursor.insertText(QStringLiteral("执行中...\n"), label);
+    } else if (ts.status == "success") {
+        cursor.insertText(QStringLiteral("完成"), okFmt);
+        cursor.insertText(
+            QStringLiteral("  exit=%1  %2ms\n")
+                .arg(ts.exitCode)
+                .arg(ts.durationMs),
+            dim
+        );
+    } else {
+        QString statusText = QStringLiteral("失败");
+
+        if (ts.status == "timed_out") {
+            statusText = QStringLiteral("超时");
+        } else if (ts.status == "denied") {
+            statusText = QStringLiteral("已拒绝");
+        }
+
+        cursor.insertText(statusText, badFmt);
+        cursor.insertText(
+            QStringLiteral("  exit=%1  %2ms\n")
+                .arg(ts.exitCode)
+                .arg(ts.durationMs),
+            dim
+        );
+    }
+
+    QString output = ts.output;
+
+    if (output.size() > 8000) {
+        output = output.right(8000);
+        output.prepend("...[仅显示尾部 8000 字符]\n");
+    }
+
+    if (!output.isEmpty()) {
+        cursor.insertText(QStringLiteral("│ 输出:\n"), dim);
+
+        const QStringList lines = output.split(QChar('\n'));
+
+        for (const QString &line : lines) {
+            cursor.insertText(QStringLiteral("│ "), dim);
+            cursor.insertText(line + QStringLiteral("\n"), outFmt);
+        }
+    }
+
+    cursor.insertText(
+        QStringLiteral("└────────────────────────────────\n\n"),
+        dim
+    );
+
+    chatView->setTextCursor(cursor);
+    chatView->ensureCursorVisible();
+    chatView->setUpdatesEnabled(true);
+}
+
+
+void beginToolCallBlock(
+    const BackendUiRefs &ui,
+    BackendState &state,
+    const QString &callId,
+    const QString &name,
+    const QJsonObject &args
+)
+{
+    if (!ui.chatView || callId.isEmpty()) {
+        return;
+    }
+
+    finalizeAssistant(ui.chatView, state);
+
+    QTextCursor endCursor(ui.chatView->document());
+
+    endCursor.movePosition(QTextCursor::End);
+
+    ToolRenderState ts;
+
+    ts.blockPos = endCursor.position();
+    ts.name = name;
+    ts.command = args.value("command").toString();
+    ts.status = "running";
+    ts.output.clear();
+
+    state.toolBlocks.insert(callId, ts);
+    state.activeToolCallId = callId;
+    state.toolRenderDirty = false;
+    state.toolRenderCallId = callId;
+
+    renderToolBlock(ui.chatView, state, callId);
+}
+
+
+void appendToolCallOutput(
+    const BackendUiRefs &ui,
+    BackendState &state,
+    const QString &callId,
+    const QString &chunk,
+    bool isStderr
+)
+{
+    Q_UNUSED(isStderr);
+
+    if (!ui.chatView || !state.toolBlocks.contains(callId) || chunk.isEmpty()) {
+        return;
+    }
+
+    ToolRenderState &ts = state.toolBlocks[callId];
+
+    ts.output += chunk;
+
+    if (ts.output.size() > 16000) {
+        ts.output = ts.output.right(16000);
+    }
+
+    if (state.activeToolCallId != callId) {
+        return;
+    }
+
+    state.toolRenderDirty = true;
+    state.toolRenderCallId = callId;
+
+    if (!state.toolRenderTimer) {
+        state.toolRenderTimer = new QTimer(ui.chatView);
+        state.toolRenderTimer->setSingleShot(true);
+        state.toolRenderTimer->setInterval(60);
+
+        QPointer<QTextEdit> safeChatView(ui.chatView);
+
+        QObject::connect(
+            state.toolRenderTimer,
+            &QTimer::timeout,
+            ui.chatView,
+            [safeChatView, &state]() {
+                if (!safeChatView || !state.toolRenderDirty) {
+                    return;
+                }
+
+                state.toolRenderDirty = false;
+                renderToolBlock(
+                    safeChatView,
+                    state,
+                    state.toolRenderCallId
+                );
+            }
+        );
+    }
+
+    if (!state.toolRenderTimer->isActive()) {
+        state.toolRenderTimer->start();
+    }
+}
+
+
+void finishToolCallBlock(
+    const BackendUiRefs &ui,
+    BackendState &state,
+    const QString &callId,
+    const QJsonObject &result
+)
+{
+    if (!ui.chatView || !state.toolBlocks.contains(callId)) {
+        return;
+    }
+
+    ToolRenderState &ts = state.toolBlocks[callId];
+
+    ts.exitCode = result.value("exit_code").toInt(-1);
+    ts.durationMs = static_cast<qint64>(
+        result.value("duration_ms").toDouble(0)
+    );
+
+    const bool ok = result.value("ok").toBool(false);
+    const bool timedOut = result.value("timed_out").toBool(false);
+
+    if (ts.status != "denied") {
+        if (timedOut) {
+            ts.status = "timed_out";
+        } else if (ok) {
+            ts.status = "success";
+        } else {
+            ts.status = "failed";
+        }
+    }
+
+    const QString finalOut = result.value("stdout").toString();
+    const QString finalErr = result.value("stderr").toString();
+
+    if (!finalOut.isEmpty() || !finalErr.isEmpty()) {
+        QString merged = finalOut;
+
+        if (!finalErr.isEmpty()) {
+            if (!merged.isEmpty()) {
+                merged += "\n";
+            }
+
+            merged += "[stderr]\n" + finalErr;
+        }
+
+        ts.output = merged;
+    }
+
+    if (state.activeToolCallId == callId) {
+        if (state.toolRenderTimer) {
+            state.toolRenderTimer->stop();
+        }
+
+        state.toolRenderDirty = false;
+        renderToolBlock(ui.chatView, state, callId);
+        state.activeToolCallId.clear();
+    }
+
+    ts.finished = true;
+}
 static void beginAssistant(
     QTextEdit *chatView,
     BackendState &state
@@ -898,6 +1185,7 @@ void setBackendUiDisconnected(
 )
 {
     resetAssistantRenderState(state);
+    resetToolRenderState(state);
 
     state.connected = false;
     state.userId = 0;

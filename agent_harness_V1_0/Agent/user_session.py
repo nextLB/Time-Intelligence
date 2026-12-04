@@ -4,6 +4,7 @@ import json
 import logging
 import socket
 import threading
+import uuid
 from datetime import datetime
 from typing import Annotated, TypedDict
 
@@ -20,6 +21,8 @@ from langgraph.graph.message import add_messages
 
 from config import (
     BASE_URL,
+    CLIENT_TOOL_MAX_OUTPUT_CHARS,
+    CLIENT_TOOL_TIMEOUT,
     HISTORY_ENABLED,
     HISTORY_ROOT_DIR,
     MAX_TOOL_ROUNDS,
@@ -132,6 +135,13 @@ class UserSession:
         self.conversation_created_at = ""
         self.conversation_updated_at = ""
         self.history_dirty = False
+
+        # 客户端工具调用（由 Harness App 执行）
+        self.pending_client_tools: dict[str, dict] = {}
+        self.pending_client_tools_lock = threading.Lock()
+
+        # 单会话推理并发保护
+        self.infer_lock = threading.Lock()
 
         self._start_new_conversation()
 
@@ -471,6 +481,133 @@ class UserSession:
 
         return True
 
+
+    # --------------------------------------------------------
+    # 客户端工具（App 侧执行）
+    # --------------------------------------------------------
+
+    def try_begin_infer(self) -> bool:
+        return self.infer_lock.acquire(blocking=False)
+
+    def finish_infer(self) -> None:
+        try:
+            self.infer_lock.release()
+        except RuntimeError:
+            pass
+
+    def run_chat(self, text: str) -> None:
+        try:
+            self.handle_chat(text)
+        finally:
+            self.finish_infer()
+
+    def run_multimodal_hybrid(
+        self,
+        text: str,
+        images: list[dict] | None = None,
+    ) -> None:
+        try:
+            self.handle_multimodal_hybrid(text, images)
+        finally:
+            self.finish_infer()
+
+    def _cancel_pending_client_tools(self, reason: str) -> None:
+        with self.pending_client_tools_lock:
+            items = list(self.pending_client_tools.values())
+            self.pending_client_tools.clear()
+
+        for record in items:
+            record["result"] = (
+                "ok=False\n"
+                f"error={reason}\n"
+                "stdout:\n\nstderr:\n"
+            )
+            record["event"].set()
+
+    def resolve_client_tool_result(
+        self,
+        call_id: str,
+        payload: dict,
+    ) -> bool:
+        result_text = self._format_client_tool_result(payload)
+
+        with self.pending_client_tools_lock:
+            record = self.pending_client_tools.get(call_id)
+
+            if record is None:
+                return False
+
+            record["result"] = result_text
+            record["event"].set()
+
+        return True
+
+    def _format_client_tool_result(self, payload: dict) -> str:
+        max_chars = CLIENT_TOOL_MAX_OUTPUT_CHARS
+        stdout = str(payload.get("stdout") or "")
+        stderr = str(payload.get("stderr") or "")
+
+        if len(stdout) > max_chars:
+            stdout = stdout[:max_chars] + "\n...[stdout截断]"
+
+        if len(stderr) > max_chars:
+            stderr = stderr[:max_chars] + "\n...[stderr截断]"
+
+        return (
+            f"ok={bool(payload.get('ok'))}\n"
+            f"exit_code={payload.get('exit_code')}\n"
+            f"timed_out={bool(payload.get('timed_out'))}\n"
+            f"duration_ms={payload.get('duration_ms')}\n"
+            f"cwd={payload.get('cwd') or ''}\n"
+            f"stdout:\n{stdout}\n\n"
+            f"stderr:\n{stderr}"
+        )
+
+    def _execute_client_tool(
+        self,
+        call_id: str,
+        name: str,
+        args: dict,
+    ) -> str:
+        if not self.alive:
+            return "ok=False\nerror=会话已关闭\nstdout:\n\nstderr:\n"
+
+        waiter = threading.Event()
+        record = {"event": waiter, "result": None}
+
+        with self.pending_client_tools_lock:
+            self.pending_client_tools[call_id] = record
+
+        sent = self.send({
+            "type": "tool_call_request",
+            "call_id": call_id,
+            "name": name,
+            "args": args or {},
+        })
+
+        if not sent:
+            with self.pending_client_tools_lock:
+                self.pending_client_tools.pop(call_id, None)
+
+            return "ok=False\nerror=连接不可用\nstdout:\n\nstderr:\n"
+
+        finished = waiter.wait(timeout=CLIENT_TOOL_TIMEOUT)
+
+        with self.pending_client_tools_lock:
+            rec = self.pending_client_tools.pop(call_id, record)
+
+        if not self.alive:
+            return "ok=False\nerror=会话已关闭\nstdout:\n\nstderr:\n"
+
+        if not finished:
+            return (
+                "ok=False\n"
+                f"error=客户端工具调用超时:{name}\n"
+                "stdout:\n\nstderr:\n"
+            )
+
+        return str(rec.get("result") or "")
+
     # --------------------------------------------------------
     # 推理
     # --------------------------------------------------------
@@ -575,38 +712,45 @@ class UserSession:
         return {"messages": [response]}
 
     def _tool_node(self, state: AgentState) -> dict:
-        """节点：执行本轮全部工具调用，并把结果回填为 ToolMessage。"""
+        """节点：执行本轮全部工具调用，并把结果回填到 ToolMessage。"""
         last_message = state["messages"][-1]
         tool_calls = getattr(last_message, "tool_calls", None) or []
 
         tool_messages: list[ToolMessage] = []
 
-        # 依次执行工具，并把结果作为 ToolMessage 回填
         for call in tool_calls:
-            name = call.get("name")
+            name = call.get("name") or ""
             args = call.get("args") or {}
-            call_id = call.get("id")
+            call_id = call.get("id") or str(uuid.uuid4())
 
             try:
-                result = self.tools.invoke(name, args)
-                result_text = str(result)
+                executor = self.tools.executor_of(name)
+
+                if executor == "client":
+                    result_text = self._execute_client_tool(
+                        call_id,
+                        name,
+                        args,
+                    )
+                else:
+                    result = self.tools.invoke(name, args)
+                    result_text = str(result)
             except Exception as exc:
                 logger.exception(
-                    f"user_id={self.user_id} "
-                    f"工具执行失败：{name}"
+                    f"user_id={self.user_id} 工具执行失败：{name}"
                 )
                 result_text = f"工具执行失败：{exc}"
 
             logger.info(
                 f"user_id={self.user_id} 工具调用 "
-                f"name={name} args={args} "
-                f"result={result_text!r}"
+                f"name={name} executor={self.tools.executor_of(name)} "
+                f"args={args} result_len={len(result_text)}"
             )
 
             tool_messages.append(
                 ToolMessage(
                     content=result_text,
-                    tool_call_id=call_id,
+                    tool_call_id=call.get("id"),
                 )
             )
 

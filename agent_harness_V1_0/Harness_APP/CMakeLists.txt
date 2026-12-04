@@ -58,6 +58,10 @@ qt_add_executable(main
     jsonl_parser.cpp
     jsonl_parser.h
 
+    # 本地工具执行
+    local_tools.cpp
+    local_tools.h
+
     # 资源文件（窗口图标等）
     resources.qrc
 )

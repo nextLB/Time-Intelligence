@@ -108,6 +108,21 @@ TOOL_CALLING_ENABLED = True
 # 单轮对话内允许的最大工具调用轮数，防止模型反复调用死循环
 MAX_TOOL_ROUNDS = 10
 
+# 客户端工具（由 Harness App 在用户本机执行）
+CLIENT_TOOL_ENABLED = os.getenv(
+    "CLIENT_TOOL_ENABLED",
+    "true",
+).strip().lower() in ("1", "true", "yes", "on")
+
+# 引擎等待客户端工具结果的超时秒数
+CLIENT_TOOL_TIMEOUT = _env_int("CLIENT_TOOL_TIMEOUT", 120)
+
+# 回传给模型的 stdout/stderr 最大字符数
+CLIENT_TOOL_MAX_OUTPUT_CHARS = _env_int(
+    "CLIENT_TOOL_MAX_OUTPUT_CHARS",
+    12000,
+)
+
 
 # ============================================================
 # 历史会话存储配置

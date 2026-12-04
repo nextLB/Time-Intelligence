@@ -16,18 +16,21 @@ class ToolRegistry:
 
     职责：
     1. 注册 LangChain 工具（BaseTool）；
-    2. 按名称获取或列出工具（供绑定到模型使用）；
-    3. 按名称调用工具，并统一记录与异常处理。
+    2. 记录工具执行位置（local/client）；
+    3. 按名称获取或列出工具（供绑定到模型使用）；
+    4. 按名称调用本地工具，并统一记录与异常处理。
     """
 
     def __init__(self) -> None:
         self._tools: dict[str, BaseTool] = {}
+        self._executors: dict[str, str] = {}
 
     def register(
         self,
         tool: BaseTool,
         *,
         override: bool = False,
+        executor: str = "local",
     ) -> BaseTool:
         """注册单个工具；重名时默认报错，override=True 可覆盖。"""
         name = getattr(tool, "name", "")
@@ -38,8 +41,12 @@ class ToolRegistry:
         if name in self._tools and not override:
             raise ValueError(f"工具已存在：{name}")
 
+        if executor not in ("local", "client"):
+            raise ValueError(f"未知 executor: {executor}")
+
         self._tools[name] = tool
-        logger.info(f"工具已注册：{name}")
+        self._executors[name] = executor
+        logger.info(f"工具已注册：{name} executor={executor}")
         return tool
 
     def register_many(
@@ -47,10 +54,11 @@ class ToolRegistry:
         tools: list[BaseTool],
         *,
         override: bool = False,
+        executor: str = "local",
     ) -> None:
         """批量注册工具。"""
         for tool in tools:
-            self.register(tool, override=override)
+            self.register(tool, override=override, executor=executor)
 
     def get(self, name: str) -> BaseTool | None:
         """按名称获取工具，不存在返回 None。"""
@@ -65,6 +73,10 @@ class ToolRegistry:
 
         return tool
 
+    def executor_of(self, name: str) -> str:
+        """返回工具执行位置：local 或 client。"""
+        return self._executors.get(name, "local")
+
     def list_tools(self) -> list[BaseTool]:
         """返回全部工具（供绑定到模型 / 生成 schema）。"""
         return list(self._tools.values())
@@ -78,7 +90,7 @@ class ToolRegistry:
         name: str,
         arguments: dict[str, Any] | None = None,
     ) -> Any:
-        """按名称调用工具，arguments 为工具入参。"""
+        """按名称调用本地工具，arguments 为工具入参。"""
         tool = self.require(name)
 
         try:

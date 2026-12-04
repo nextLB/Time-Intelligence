@@ -10,6 +10,7 @@
 #include <QString>
 
 #include "backend_event_handler.h"
+#include "local_tools.h"
 #include "main_window.h"
 
 class QEvent;
@@ -87,6 +88,9 @@ private:
 
     void sendRequest(const QJsonObject &request);
 
+    void onToolCallRequest(const QJsonObject &event);
+    void onLocalToolFinished(const QString &callId, const QJsonObject &result);
+
 private:
     QTcpSocket *m_socket = nullptr;
     BackendUiRefs m_ui;
@@ -98,6 +102,7 @@ private:
     bool m_imeComposing = false;
     QJsonObject m_pendingAuthRequest;
     QList<PendingImage> m_pendingImages;
+    LocalToolExecutor m_localTools;
 };
 
 #endif // BACKEND_CONTROLLER_H

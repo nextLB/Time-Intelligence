@@ -46,15 +46,25 @@ qt_add_executable(main
     ui_theme.cpp
     ui_theme.h
 
-    # 后端控制器
-    backend_controller.cpp
-    backend_controller.h
+    # ==================================================
+    # Backend：客户端与后端引擎交互的全部实现
+    #
+    # 四个模块、八个文件：
+    #   backend_transport      TCP / JSONL / 上行协议构造
+    #   backend_event_handler  BackendState / 界面状态 / 事件分发
+    #   backend_renderer       Markdown / 聊天区 / 历史栏 / 工具块渲染
+    #   backend_controller     动作编排 / 图片附件 / 工具桥接
+    # ==================================================
+    Backend/backend_transport.cpp
+    Backend/backend_transport.h
+    Backend/backend_event_handler.cpp
+    Backend/backend_event_handler.h
+    Backend/backend_renderer.cpp
+    Backend/backend_renderer.h
+    Backend/backend_controller.cpp
+    Backend/backend_controller.h
 
-    # 后端事件处理
-    backend_event_handler.cpp
-    backend_event_handler.h
-
-    # JSONL 解析
+    # JSONL 解析（Backend 传输层使用）
     jsonl_parser.cpp
     jsonl_parser.h
 
@@ -64,6 +74,12 @@ qt_add_executable(main
 
     # 资源文件（窗口图标等）
     resources.qrc
+)
+
+# 让 main.cpp 可以使用 "Backend/backend_controller.h"，
+# 同时让 Backend 内部可以包含根目录的 main_window.h / local_tools.h。
+target_include_directories(main
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
 # 链接 Qt6

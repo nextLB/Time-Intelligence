@@ -10,7 +10,7 @@
 #include <QCoreApplication>
 #include <QIcon>
 
-#include "backend_controller.h"
+#include "Backend/backend_controller.h"
 #include "main_window.h"
 #include "ui_theme.h"
 

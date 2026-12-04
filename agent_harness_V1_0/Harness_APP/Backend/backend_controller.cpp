@@ -1,7 +1,7 @@
-
 #include "backend_controller.h"
 
-#include "jsonl_parser.h"
+#include "backend_event_handler.h"
+#include "backend_renderer.h"
 
 #include <QAbstractScrollArea>
 #include <QAbstractSocket>
@@ -21,8 +21,8 @@
 #include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QJsonParseError>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
@@ -35,23 +35,304 @@
 #include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPushButton>
-#include <QTcpSocket>
+#include <QStringList>
+#include <QTextEdit>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include <cstdio>
+#include <utility>
 
+
+// ============================================================
+// backend_controller.cpp
+//
+// 上半部分：BackendImageAttachments 图片附件管理。
+// 下半部分：BackendController 动作编排与传输回调。
+// ============================================================
+
+
+// ============================================================
+//  一、图片附件
+// ============================================================
 
 namespace {
+// 与后端 config.py 中的多模态限制保持一致。
 constexpr int kMaxImages = 4;
 constexpr qint64 kMaxImageBytes = 5LL * 1024 * 1024;
 constexpr int kMaxImageEdge = 1568;
 }
 
 
+BackendImageAttachments::BackendImageAttachments(
+    QObject *parent,
+    NoticeCallback notice
+)
+    : QObject(parent),
+      m_notice(std::move(notice))
+{
+}
+
+
+void BackendImageAttachments::setContainer(QWidget *attachmentBar)
+{
+    m_attachmentBar = attachmentBar;
+    render();
+}
+
+
+void BackendImageAttachments::addFile(const QString &path)
+{
+    if (m_images.size() >= kMaxImages) {
+        notify(QString("最多添加 %1 张图片").arg(kMaxImages));
+        return;
+    }
+
+    const QImage image(path);
+
+    if (image.isNull()) {
+        notify("无法读取该图片：" + QFileInfo(path).fileName());
+        return;
+    }
+
+    addImage(image, QFileInfo(path).fileName());
+}
+
+
+void BackendImageAttachments::addImage(
+    const QImage &source,
+    const QString &name
+)
+{
+    if (source.isNull()) {
+        return;
+    }
+
+    if (m_images.size() >= kMaxImages) {
+        notify(QString("最多添加 %1 张图片").arg(kMaxImages));
+        return;
+    }
+
+    // 控制送入模型的图片尺寸：长边不超过 1568。
+    QImage image = source;
+
+    if (image.width() > kMaxImageEdge ||
+        image.height() > kMaxImageEdge) {
+        image = image.scaled(
+            kMaxImageEdge,
+            kMaxImageEdge,
+            Qt::KeepAspectRatio,
+            Qt::SmoothTransformation
+        );
+    }
+
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+
+    buffer.open(QIODevice::WriteOnly);
+
+    // 有透明通道用 PNG，否则用体积更小的 JPEG。
+    QString mime;
+    QString extension;
+
+    if (image.hasAlphaChannel()) {
+        image.save(&buffer, "PNG");
+        mime = "image/png";
+        extension = ".png";
+    } else {
+        image.save(&buffer, "JPEG", 85);
+        mime = "image/jpeg";
+        extension = ".jpg";
+    }
+
+    buffer.close();
+
+    if (bytes.isEmpty()) {
+        notify("图片编码失败：" + name);
+        return;
+    }
+
+    if (bytes.size() > kMaxImageBytes) {
+        notify("图片过大，请选择更小的图片");
+        return;
+    }
+
+    PendingImage item;
+
+    item.name = QFileInfo(name).completeBaseName() + extension;
+    item.mime = mime;
+    item.byteSize = static_cast<int>(bytes.size());
+    item.dataBase64 = bytes.toBase64();
+    item.thumbnail = QPixmap::fromImage(
+        image.scaled(
+            64,
+            64,
+            Qt::KeepAspectRatio,
+            Qt::SmoothTransformation
+        )
+    );
+
+    m_images.append(item);
+    render();
+}
+
+
+void BackendImageAttachments::addFromMime(const QMimeData *mime)
+{
+    if (!mime) {
+        return;
+    }
+
+    // 剪贴板/拖拽中的图片数据
+    if (mime->hasImage()) {
+        const QImage image = qvariant_cast<QImage>(
+            mime->imageData()
+        );
+
+        if (!image.isNull()) {
+            addImage(image, "clipboard.png");
+        }
+    }
+
+    // 拖拽进来的本地文件
+    if (mime->hasUrls()) {
+        for (const QUrl &url : mime->urls()) {
+            if (url.isLocalFile()) {
+                addFile(url.toLocalFile());
+            }
+        }
+    }
+}
+
+
+void BackendImageAttachments::clear()
+{
+    m_images.clear();
+    render();
+}
+
+
+bool BackendImageAttachments::isEmpty() const
+{
+    return m_images.isEmpty();
+}
+
+
+int BackendImageAttachments::count() const
+{
+    return m_images.size();
+}
+
+
+QJsonArray BackendImageAttachments::toJson() const
+{
+    QJsonArray images;
+
+    for (const PendingImage &image : m_images) {
+        QJsonObject item;
+
+        item.insert("name", image.name);
+        item.insert("mime", image.mime);
+        item.insert("size", image.byteSize);
+        item.insert(
+            "data",
+            QString::fromLatin1(image.dataBase64)
+        );
+
+        images.append(item);
+    }
+
+    return images;
+}
+
+
+void BackendImageAttachments::render()
+{
+    if (!m_attachmentBar) {
+        return;
+    }
+
+    auto *layout = qobject_cast<QHBoxLayout *>(
+        m_attachmentBar->layout()
+    );
+
+    if (!layout) {
+        return;
+    }
+
+    // 清空旧控件。deleteLater 避免在点击事件处理过程中
+    // 直接销毁按钮自身。
+    while (QLayoutItem *child = layout->takeAt(0)) {
+        if (QWidget *widget = child->widget()) {
+            widget->deleteLater();
+        }
+
+        delete child;
+    }
+
+    if (m_images.isEmpty()) {
+        m_attachmentBar->hide();
+        return;
+    }
+
+    for (int i = 0; i < m_images.size(); ++i) {
+        const PendingImage &image = m_images.at(i);
+
+        auto *thumbWrap = new QWidget(m_attachmentBar);
+
+        thumbWrap->setObjectName("attachmentThumb");
+
+        auto *thumbLayout = new QVBoxLayout(thumbWrap);
+
+        thumbLayout->setContentsMargins(4, 4, 4, 4);
+        thumbLayout->setSpacing(2);
+
+        auto *thumb = new QLabel(thumbWrap);
+
+        thumb->setPixmap(image.thumbnail);
+        thumb->setFixedSize(64, 64);
+        thumb->setAlignment(Qt::AlignCenter);
+
+        auto *remove = new QPushButton("×", thumbWrap);
+
+        remove->setObjectName("attachmentRemove");
+        remove->setFixedHeight(18);
+        remove->setCursor(Qt::PointingHandCursor);
+
+        // 以 this 作为连接上下文：管理器销毁后连接自动失效。
+        QObject::connect(
+            remove,
+            &QPushButton::clicked,
+            this,
+            [this, i]() {
+                if (i >= 0 && i < m_images.size()) {
+                    m_images.removeAt(i);
+                    render();
+                }
+            }
+        );
+
+        thumbLayout->addWidget(thumb);
+        thumbLayout->addWidget(remove);
+        layout->addWidget(thumbWrap);
+    }
+
+    layout->addStretch(1);
+    m_attachmentBar->show();
+}
+
+
+void BackendImageAttachments::notify(const QString &message)
+{
+    if (m_notice) {
+        m_notice(message);
+    }
+}
+
+
 // ============================================================
-// 构造与界面绑定
+//  二、BackendController 构造与界面绑定
 // ============================================================
 
 BackendController::BackendController(
@@ -60,39 +341,57 @@ BackendController::BackendController(
     QObject *parent
 )
     : QObject(parent),
-      m_socket(new QTcpSocket(this)),
-      m_host(host),
-      m_port(port),
+      m_transport(this),
+      // 图片附件出错时，统一转成聊天区的红色提示。
+      m_images(
+          this,
+          [this](const QString &message) {
+              appendChatNotice(
+                  m_ui,
+                  m_state,
+                  message,
+                  "#FF6B7A"
+              );
+          }
+      ),
       m_localTools(this)
 {
+    m_transport.setEndpoint(host, port);
+
+    // 传输层信号 -> 控制器回调
     QObject::connect(
-        m_socket,
-        &QTcpSocket::connected,
+        &m_transport,
+        &BackendTransport::connected,
         this,
-        [this]() { onSocketConnected(); }
+        [this]() { onTransportConnected(); }
     );
 
     QObject::connect(
-        m_socket,
-        &QTcpSocket::readyRead,
+        &m_transport,
+        &BackendTransport::disconnected,
         this,
-        [this]() { onReadyRead(); }
+        [this]() { onTransportDisconnected(); }
     );
 
     QObject::connect(
-        m_socket,
-        &QTcpSocket::disconnected,
+        &m_transport,
+        &BackendTransport::socketError,
         this,
-        [this]() { onSocketDisconnected(); }
+        [this](const QString &message) {
+            onTransportError(message);
+        }
     );
 
     QObject::connect(
-        m_socket,
-        &QTcpSocket::errorOccurred,
+        &m_transport,
+        &BackendTransport::jsonLineReceived,
         this,
-        [this]() { onSocketError(); }
+        [this](const QByteArray &line) {
+            onJsonLineReceived(line);
+        }
     );
 
+    // 本地工具输出：直接转发给聊天区工具块渲染。
     QObject::connect(
         &m_localTools,
         &LocalToolExecutor::output,
@@ -102,6 +401,7 @@ BackendController::BackendController(
         }
     );
 
+    // 本地工具结束：更新工具块并回传后端。
     QObject::connect(
         &m_localTools,
         &LocalToolExecutor::finished,
@@ -116,6 +416,9 @@ BackendController::BackendController(
 void BackendController::bindUi(const BackendUiRefs &refs)
 {
     m_ui = refs;
+
+    // 附件管理器绑定附件栏容器。
+    m_images.setContainer(refs.attachmentBar);
 
     QObject::connect(
         refs.connectButton,
@@ -224,6 +527,7 @@ void BackendController::bindUi(const BackendUiRefs &refs)
         }
     );
 
+    // “+”按钮挂一个只有“传图”的菜单。
     if (refs.attachButton) {
         auto *menu = new QMenu(refs.attachButton);
         auto *pickAction = menu->addAction("传图");
@@ -260,6 +564,10 @@ void BackendController::bindUi(const BackendUiRefs &refs)
     enableImageDrop(refs.chatView);
 }
 
+
+// ============================================================
+//  三、输入事件过滤
+// ============================================================
 
 bool BackendController::eventFilter(
     QObject *watched,
@@ -338,7 +646,7 @@ bool BackendController::eventFilter(
         const QMimeData *mime = dropEvent->mimeData();
 
         if (mime && (mime->hasImage() || mime->hasUrls())) {
-            addImageFromMime(mime);
+            m_images.addFromMime(mime);
             dropEvent->acceptProposedAction();
             return true;
         }
@@ -360,7 +668,7 @@ bool BackendController::eventFilter(
         const QMimeData *mime = QApplication::clipboard()->mimeData();
 
         if (mime && (mime->hasImage() || mime->hasUrls())) {
-            addImageFromMime(mime);
+            m_images.addFromMime(mime);
             return true;
         }
 
@@ -387,6 +695,10 @@ bool BackendController::eventFilter(
 }
 
 
+// ============================================================
+//  四、图片附件入口
+// ============================================================
+
 void BackendController::onPickImages()
 {
     const QStringList files = QFileDialog::getOpenFileNames(
@@ -398,246 +710,19 @@ void BackendController::onPickImages()
     );
 
     for (const QString &path : files) {
-        addImageFile(path);
+        m_images.addFile(path);
     }
-}
-
-
-void BackendController::addImageFromMime(const QMimeData *mime)
-{
-    if (!mime) {
-        return;
-    }
-
-    if (mime->hasImage()) {
-        const QImage image = qvariant_cast<QImage>(
-            mime->imageData()
-        );
-
-        if (!image.isNull()) {
-            addImageData(image, "clipboard.png");
-        }
-    }
-
-    if (mime->hasUrls()) {
-        for (const QUrl &url : mime->urls()) {
-            if (url.isLocalFile()) {
-                addImageFile(url.toLocalFile());
-            }
-        }
-    }
-}
-
-
-void BackendController::addImageFile(const QString &path)
-{
-    if (m_pendingImages.size() >= kMaxImages) {
-        appendChatNotice(
-            m_ui,
-            m_state,
-            QString("最多添加 %1 张图片").arg(kMaxImages),
-            "#FF6B7A"
-        );
-        return;
-    }
-
-    const QImage image(path);
-
-    if (image.isNull()) {
-        appendChatNotice(
-            m_ui,
-            m_state,
-            "无法读取该图片：" + QFileInfo(path).fileName(),
-            "#FF6B7A"
-        );
-        return;
-    }
-
-    addImageData(image, QFileInfo(path).fileName());
-}
-
-
-void BackendController::addImageData(
-    const QImage &source,
-    const QString &name
-)
-{
-    if (source.isNull()) {
-        return;
-    }
-
-    if (m_pendingImages.size() >= kMaxImages) {
-        appendChatNotice(
-            m_ui,
-            m_state,
-            QString("最多添加 %1 张图片").arg(kMaxImages),
-            "#FF6B7A"
-        );
-        return;
-    }
-
-    QImage image = source;
-
-    if (image.width() > kMaxImageEdge ||
-        image.height() > kMaxImageEdge) {
-        image = image.scaled(
-            kMaxImageEdge,
-            kMaxImageEdge,
-            Qt::KeepAspectRatio,
-            Qt::SmoothTransformation
-        );
-    }
-
-    QByteArray bytes;
-    QBuffer buffer(&bytes);
-
-    buffer.open(QIODevice::WriteOnly);
-
-    QString mime;
-    QString extension;
-
-    if (image.hasAlphaChannel()) {
-        image.save(&buffer, "PNG");
-        mime = "image/png";
-        extension = ".png";
-    } else {
-        image.save(&buffer, "JPEG", 85);
-        mime = "image/jpeg";
-        extension = ".jpg";
-    }
-
-    buffer.close();
-
-    if (bytes.isEmpty()) {
-        appendChatNotice(
-            m_ui,
-            m_state,
-            "图片编码失败：" + name,
-            "#FF6B7A"
-        );
-        return;
-    }
-
-    if (bytes.size() > kMaxImageBytes) {
-        appendChatNotice(
-            m_ui,
-            m_state,
-            "图片过大，请选择更小的图片",
-            "#FF6B7A"
-        );
-        return;
-    }
-
-    PendingImage item;
-
-    item.name = QFileInfo(name).completeBaseName() + extension;
-    item.mime = mime;
-    item.byteSize = static_cast<int>(bytes.size());
-    item.dataBase64 = bytes.toBase64();
-    item.thumbnail = QPixmap::fromImage(
-        image.scaled(
-            64,
-            64,
-            Qt::KeepAspectRatio,
-            Qt::SmoothTransformation
-        )
-    );
-
-    m_pendingImages.append(item);
-    renderAttachments();
-}
-
-
-void BackendController::renderAttachments()
-{
-    if (!m_ui.attachmentBar) {
-        return;
-    }
-
-    auto *layout = qobject_cast<QHBoxLayout *>(
-        m_ui.attachmentBar->layout()
-    );
-
-    if (!layout) {
-        return;
-    }
-
-    while (QLayoutItem *child = layout->takeAt(0)) {
-        if (QWidget *widget = child->widget()) {
-            widget->deleteLater();
-        }
-
-        delete child;
-    }
-
-    if (m_pendingImages.isEmpty()) {
-        m_ui.attachmentBar->hide();
-        return;
-    }
-
-    for (int i = 0; i < m_pendingImages.size(); ++i) {
-        const PendingImage &image = m_pendingImages.at(i);
-
-        auto *thumbWrap = new QWidget(m_ui.attachmentBar);
-
-        thumbWrap->setObjectName("attachmentThumb");
-
-        auto *thumbLayout = new QVBoxLayout(thumbWrap);
-
-        thumbLayout->setContentsMargins(4, 4, 4, 4);
-        thumbLayout->setSpacing(2);
-
-        auto *thumb = new QLabel(thumbWrap);
-
-        thumb->setPixmap(image.thumbnail);
-        thumb->setFixedSize(64, 64);
-        thumb->setAlignment(Qt::AlignCenter);
-
-        auto *remove = new QPushButton("×", thumbWrap);
-
-        remove->setObjectName("attachmentRemove");
-        remove->setFixedHeight(18);
-        remove->setCursor(Qt::PointingHandCursor);
-
-        QObject::connect(
-            remove,
-            &QPushButton::clicked,
-            this,
-            [this, i]() {
-                if (i >= 0 && i < m_pendingImages.size()) {
-                    m_pendingImages.removeAt(i);
-                    renderAttachments();
-                }
-            }
-        );
-
-        thumbLayout->addWidget(thumb);
-        thumbLayout->addWidget(remove);
-        layout->addWidget(thumbWrap);
-    }
-
-    layout->addStretch(1);
-    m_ui.attachmentBar->show();
-}
-
-
-void BackendController::clearAttachments()
-{
-    m_pendingImages.clear();
-    renderAttachments();
 }
 
 
 void BackendController::disconnectFromHost()
 {
-    if (m_socket->state() != QAbstractSocket::UnconnectedState) {
-        m_socket->disconnectFromHost();
-    }
+    m_transport.disconnectFromHost();
 }
 
 
 // ============================================================
-// 用户操作
+//  五、模型会话动作
 // ============================================================
 
 void BackendController::onConnectClicked()
@@ -656,7 +741,7 @@ void BackendController::onConnectClicked()
         return;
     }
 
-    if (m_socket->state() != QAbstractSocket::ConnectedState) {
+    if (!m_transport.isConnected()) {
         setBackendUiUnauthenticated(m_ui, m_state);
         setAuthStatus(
             m_ui,
@@ -682,12 +767,7 @@ void BackendController::onConnectClicked()
     m_ui.sendButton->setEnabled(false);
     m_ui.userIdLabel->setText("连接中");
 
-    QJsonObject request;
-
-    request.insert("type", "connect");
-    request.insert("sk-key", skKey);
-
-    sendRequest(request);
+    sendRequest(makeConnectRequest(skKey));
 
     fprintf(stdout, "[Harness] Connecting model session...\n");
 
@@ -696,7 +776,7 @@ void BackendController::onConnectClicked()
 
 
 // ============================================================
-// 登录 / 注册操作
+//  六、登录 / 注册动作
 // ============================================================
 
 void BackendController::onLoginClicked()
@@ -715,13 +795,7 @@ void BackendController::onLoginClicked()
         return;
     }
 
-    QJsonObject request;
-
-    request.insert("type", "login");
-    request.insert("account", account);
-    request.insert("password", password);
-
-    sendAuthRequest(request);
+    sendAuthRequest(makeLoginRequest(account, password));
 }
 
 
@@ -750,15 +824,9 @@ void BackendController::onRegisterClicked()
         return;
     }
 
-    QJsonObject request;
-
-    request.insert("type", "register");
-    request.insert("email", email);
-    request.insert("code", code);
-    request.insert("username", username);
-    request.insert("password", password);
-
-    sendAuthRequest(request);
+    sendAuthRequest(
+        makeRegisterRequest(email, code, username, password)
+    );
 }
 
 
@@ -777,12 +845,7 @@ void BackendController::onSendCodeClicked()
         return;
     }
 
-    QJsonObject request;
-
-    request.insert("type", "send_code");
-    request.insert("email", email);
-
-    sendAuthRequest(request);
+    sendAuthRequest(makeSendCodeRequest(email));
 }
 
 
@@ -793,25 +856,26 @@ void BackendController::sendAuthRequest(
     m_state.authBusy = true;
     setAuthControlsEnabled(m_ui, m_state);
 
-    if (m_socket->state() == QAbstractSocket::ConnectedState) {
+    if (m_transport.isConnected()) {
         setAuthStatus(m_ui, "正在处理...");
         sendRequest(request);
         return;
     }
 
+    // 未连接：暂存请求，建连成功后由 onTransportConnected 补发。
     m_pendingAuthRequest = request;
     m_socketFailureNotified = false;
 
     setAuthStatus(m_ui, "正在连接后端...");
 
-    if (m_socket->state() == QAbstractSocket::UnconnectedState) {
-        m_socket->connectToHost(m_host, m_port);
+    if (m_transport.socketState() == QAbstractSocket::UnconnectedState) {
+        m_transport.connectToHost();
     }
 }
 
 
 // ============================================================
-// 个人信息 / 切换账号
+//  七、个人信息动作
 // ============================================================
 
 void BackendController::onProfileClicked()
@@ -823,7 +887,7 @@ void BackendController::onProfileClicked()
         return;
     }
 
-    if (m_socket->state() != QAbstractSocket::ConnectedState) {
+    if (!m_transport.isConnected()) {
         setBackendUiUnauthenticated(m_ui, m_state);
         setAuthStatus(
             m_ui,
@@ -845,7 +909,7 @@ void BackendController::onLogoutClicked()
         return;
     }
 
-    if (m_socket->state() != QAbstractSocket::ConnectedState) {
+    if (!m_transport.isConnected()) {
         setBackendUiUnauthenticated(m_ui, m_state);
         setAuthStatus(
             m_ui,
@@ -868,16 +932,12 @@ void BackendController::onLogoutClicked()
         m_ui.profileDialog->hide();
     }
 
-    clearAttachments();
+    m_images.clear();
 
     m_state.accountBusy = true;
     setAccountControlsEnabled(m_ui, m_state);
 
-    QJsonObject request;
-
-    request.insert("type", "logout");
-
-    sendRequest(request);
+    sendRequest(makeLogoutRequest());
 }
 
 
@@ -904,12 +964,7 @@ void BackendController::onSaveProfileClicked()
         m_ui.profileStatusLabel->setText("正在保存...");
     }
 
-    QJsonObject request;
-
-    request.insert("type", "update_profile");
-    request.insert("username", username);
-
-    sendRequest(request);
+    sendRequest(makeUpdateProfileRequest(username));
 }
 
 
@@ -940,13 +995,9 @@ void BackendController::onChangePasswordClicked()
         m_ui.profileStatusLabel->setText("正在修改密码...");
     }
 
-    QJsonObject request;
-
-    request.insert("type", "change_password");
-    request.insert("old_password", oldPassword);
-    request.insert("new_password", newPassword);
-
-    sendRequest(request);
+    sendRequest(
+        makeChangePasswordRequest(oldPassword, newPassword)
+    );
 }
 
 
@@ -958,6 +1009,10 @@ void BackendController::onCloseProfileClicked()
 }
 
 
+// ============================================================
+//  八、发送消息
+// ============================================================
+
 void BackendController::onSendClicked()
 {
     // 回答流式生成中或历史会话加载中，忽略本次发送
@@ -967,7 +1022,7 @@ void BackendController::onSendClicked()
 
     const QString message =
         m_ui.messageInput->toPlainText().trimmed();
-    const bool hasImages = !m_pendingImages.isEmpty();
+    const bool hasImages = !m_images.isEmpty();
 
     if (message.isEmpty() && !hasImages) {
         m_ui.messageInput->setFocus();
@@ -975,7 +1030,7 @@ void BackendController::onSendClicked()
     }
 
     if (!m_state.connected ||
-        m_socket->state() != QAbstractSocket::ConnectedState) {
+        !m_transport.isConnected()) {
 
         appendChatNotice(
             m_ui,
@@ -987,62 +1042,43 @@ void BackendController::onSendClicked()
         return;
     }
 
-    // 有图片：走 multimodal_hybrid，后端当前只回执、不推理
+    // 有图片：走 multimodal_hybrid
     if (hasImages) {
-        QJsonObject request;
+        const QJsonArray images = m_images.toJson();
 
-        request.insert("type", "multimodal_hybrid");
-        request.insert("user_id", m_state.userId);
-        request.insert("sk-key", m_state.skKey);
-        request.insert("text", message);
-
-        QJsonArray images;
-
-        for (const PendingImage &image : m_pendingImages) {
-            QJsonObject item;
-
-            item.insert("name", image.name);
-            item.insert("mime", image.mime);
-            item.insert("size", image.byteSize);
-            item.insert(
-                "data",
-                QString::fromLatin1(image.dataBase64)
-            );
-
-            images.append(item);
-        }
-
-        request.insert("images", images);
-
-        sendRequest(request);
+        sendRequest(
+            makeMultimodalHybridRequest(
+                m_state.userId,
+                m_state.skKey,
+                message,
+                images
+            )
+        );
 
         appendChatUserMessage(
             m_ui,
             m_state,
             message.isEmpty()
                 ? QString("（图片 %1 张）")
-                      .arg(static_cast<int>(
-                          m_pendingImages.size()
-                      ))
+                      .arg(m_images.count())
                 : message
         );
 
         m_ui.messageInput->clear();
         m_ui.messageInput->setFocus();
-        clearAttachments();
+        m_images.clear();
         m_ui.sendButton->setEnabled(false);
         return;
     }
 
-    // 无图片：保持原有 chat 分支，正常推理
-    QJsonObject request;
-
-    request.insert("type", "chat");
-    request.insert("user_id", m_state.userId);
-    request.insert("sk-key", m_state.skKey);
-    request.insert("text", message);
-
-    sendRequest(request);
+    // 无图片：正常 chat
+    sendRequest(
+        makeChatRequest(
+            m_state.userId,
+            m_state.skKey,
+            message
+        )
+    );
 
     appendChatUserMessage(m_ui, m_state, message);
 
@@ -1058,13 +1094,9 @@ void BackendController::onDisconnectClicked()
         return;
     }
 
-    QJsonObject request;
-
-    request.insert("type", "disconnect");
-    request.insert("user_id", m_state.userId);
-    request.insert("sk-key", m_state.skKey);
-
-    sendRequest(request);
+    sendRequest(
+        makeDisconnectRequest(m_state.userId, m_state.skKey)
+    );
 
     m_ui.disconnectButton->setEnabled(false);
     m_ui.sendButton->setEnabled(false);
@@ -1072,13 +1104,13 @@ void BackendController::onDisconnectClicked()
 
 
 // ============================================================
-// 历史会话操作
+//  九、历史会话动作
 // ============================================================
 
 bool BackendController::canStartHistoryRequest() const
 {
     return m_state.connected &&
-           m_socket->state() == QAbstractSocket::ConnectedState &&
+           m_transport.isConnected() &&
            !m_state.assistantActive &&
            !m_state.historyBusy;
 }
@@ -1104,13 +1136,9 @@ void BackendController::onNewConversationClicked()
         return;
     }
 
-    QJsonObject request;
-
-    request.insert("type", "history_new");
-    request.insert("user_id", m_state.userId);
-    request.insert("sk-key", m_state.skKey);
-
-    beginHistoryRequest(request);
+    beginHistoryRequest(
+        makeHistoryNewRequest(m_state.userId, m_state.skKey)
+    );
 }
 
 
@@ -1120,13 +1148,9 @@ void BackendController::onRefreshHistoryClicked()
         return;
     }
 
-    QJsonObject request;
-
-    request.insert("type", "history_list");
-    request.insert("user_id", m_state.userId);
-    request.insert("sk-key", m_state.skKey);
-
-    beginHistoryRequest(request);
+    beginHistoryRequest(
+        makeHistoryListRequest(m_state.userId, m_state.skKey)
+    );
 }
 
 
@@ -1136,13 +1160,9 @@ void BackendController::onSaveConversationClicked()
         return;
     }
 
-    QJsonObject request;
-
-    request.insert("type", "history_save");
-    request.insert("user_id", m_state.userId);
-    request.insert("sk-key", m_state.skKey);
-
-    beginHistoryRequest(request);
+    beginHistoryRequest(
+        makeHistorySaveRequest(m_state.userId, m_state.skKey)
+    );
 }
 
 
@@ -1163,22 +1183,21 @@ void BackendController::onConversationSelected(
         return;
     }
 
-    QJsonObject request;
-
-    request.insert("type", "history_load");
-    request.insert("user_id", m_state.userId);
-    request.insert("sk-key", m_state.skKey);
-    request.insert("conversation_id", conversationId);
-
-    beginHistoryRequest(request);
+    beginHistoryRequest(
+        makeHistoryLoadRequest(
+            m_state.userId,
+            m_state.skKey,
+            conversationId
+        )
+    );
 }
 
 
 // ============================================================
-// Socket 事件
+//  十、传输层事件
 // ============================================================
 
-void BackendController::onSocketConnected()
+void BackendController::onTransportConnected()
 {
     m_socketFailureNotified = false;
 
@@ -1200,42 +1219,40 @@ void BackendController::onSocketConnected()
 }
 
 
-void BackendController::onReadyRead()
+void BackendController::onJsonLineReceived(
+    const QByteArray &line
+)
 {
-    m_buffer += m_socket->readAll();
+    QJsonParseError parseError;
+    const QJsonDocument doc =
+        QJsonDocument::fromJson(line, &parseError);
 
-    processJsonlBuffer(
-        m_buffer,
-        [this](const QByteArray &line) {
-            QJsonParseError parseError;
-            const QJsonDocument doc =
-                QJsonDocument::fromJson(line, &parseError);
+    // tool_call_request 需要 Controller 立即处理，
+    // 其余事件统一交给事件处理器。
+    if (parseError.error == QJsonParseError::NoError &&
+        doc.isObject()) {
 
-            if (parseError.error == QJsonParseError::NoError &&
-                doc.isObject()) {
+        const QJsonObject obj = doc.object();
 
-                const QJsonObject obj = doc.object();
-
-                if (obj.value("type").toString() == "tool_call_request") {
-                    onToolCallRequest(obj);
-                    return;
-                }
-            }
-
-            handleBackendEvent(line, m_ui, m_state);
+        if (obj.value("type").toString() == "tool_call_request") {
+            onToolCallRequest(obj);
+            return;
         }
-    );
+    }
+
+    handleBackendEvent(line, m_ui, m_state);
 }
 
 
-void BackendController::onSocketDisconnected()
+void BackendController::onTransportDisconnected()
 {
     m_pendingAuthRequest = QJsonObject();
     m_state.authBusy = false;
-    m_buffer.clear();
 
-    clearAttachments();
+    m_images.clear();
 
+    // errorOccurred 通常先于 disconnected 到达，
+    // 这里避免重复弹“连接断开”提示。
     if (m_socketFailureNotified) {
         m_socketFailureNotified = false;
         return;
@@ -1258,33 +1275,47 @@ void BackendController::onSocketDisconnected()
 }
 
 
-void BackendController::onSocketError()
+void BackendController::onTransportError(const QString &message)
 {
     m_pendingAuthRequest = QJsonObject();
     m_state.authBusy = false;
-    m_buffer.clear();
     m_socketFailureNotified = true;
 
-    clearAttachments();
+    m_images.clear();
 
     setBackendUiUnauthenticated(m_ui, m_state);
 
     setAuthStatus(
         m_ui,
-        QString("连接错误：%1").arg(m_socket->errorString())
+        QString("连接错误：%1").arg(message)
     );
 
     fprintf(
         stderr,
         "[Harness] Backend connection error: %s\n",
-        m_socket->errorString().toUtf8().constData()
+        message.toUtf8().constData()
     );
 
     fflush(stderr);
 }
 
 
+// ============================================================
+//  十一、请求发送
+// ============================================================
 
+void BackendController::sendRequest(
+    const QJsonObject &request
+)
+{
+    // 真正的序列化与 socket 写入在传输层完成。
+    m_transport.send(request);
+}
+
+
+// ============================================================
+//  十二、客户端工具桥
+// ============================================================
 
 void BackendController::onToolCallRequest(const QJsonObject &event)
 {
@@ -1304,6 +1335,7 @@ void BackendController::onToolCallRequest(const QJsonObject &event)
 
     beginToolCallBlock(m_ui, m_state, callId, name, args);
 
+    // 目前只有 run_windows_command 需要用户确认。
     if (name == "run_windows_command") {
         const QString cmd = args.value("command").toString();
 
@@ -1348,32 +1380,12 @@ void BackendController::onLocalToolFinished(
 {
     finishToolCallBlock(m_ui, m_state, callId, result);
 
-    QJsonObject request;
-
-    request.insert("type", "tool_call_result");
-    request.insert("user_id", m_state.userId);
-    request.insert("sk-key", m_state.skKey);
-    request.insert("call_id", callId);
-
-    for (auto it = result.begin(); it != result.end(); ++it) {
-        request.insert(it.key(), it.value());
-    }
-
-    sendRequest(request);
-}
-// ============================================================
-// 请求发送
-// ============================================================
-
-void BackendController::sendRequest(
-    const QJsonObject &request
-)
-{
-    const QByteArray payload =
-        QJsonDocument(request).toJson(
-            QJsonDocument::Compact
-        ) + '\n';
-
-    m_socket->write(payload);
-    m_socket->flush();
+    sendRequest(
+        makeToolCallResultRequest(
+            m_state.userId,
+            m_state.skKey,
+            callId,
+            result
+        )
+    );
 }

@@ -49,7 +49,7 @@ from config import (
     SMTP_USER,
 )
 from email_sender import EmailSender
-from user_session import UserSession, _send_event
+from user_session import UserSession
 
 
 logger = logging.getLogger("agent_engine")
@@ -58,6 +58,16 @@ logger = logging.getLogger("agent_engine")
 # ============================================================
 # 底层收发
 # ============================================================
+
+def _send_event(conn: socket.socket, event: dict) -> None:
+    """发送一条 ASCII-only JSONL 事件。"""
+    payload = json.dumps(
+        event,
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
+    conn.sendall(payload.encode("ascii") + b"\n")
+
 
 def _parse_request(raw_line: bytes) -> dict | None:
     """解析一行客户端请求，格式非法时返回 None。"""
@@ -165,6 +175,30 @@ class AgentEngine:
             self.allocated.remove(user_id)
             self.sessions.pop(user_id, None)
             heapq.heappush(self.free_ids, user_id)
+
+    # --------------------------------------------------------
+    # 发送回调
+    # --------------------------------------------------------
+
+    def _make_sender(
+        self,
+        conn: socket.socket,
+        user_id: int,
+    ):
+        lock = threading.Lock()
+
+        def sender(event: dict) -> bool:
+            payload = dict(event)
+            payload["user_id"] = user_id
+
+            with lock:
+                try:
+                    _send_event(conn, payload)
+                    return True
+                except Exception:
+                    return False
+
+        return sender
 
     # --------------------------------------------------------
     # 账号在线占用
@@ -868,7 +902,7 @@ class AgentEngine:
             new_session = UserSession(
                 user_id,
                 sk_key.strip(),
-                conn,
+                self._make_sender(conn, user_id),
                 model,
                 account,
             )

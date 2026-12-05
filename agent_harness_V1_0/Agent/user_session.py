@@ -2,11 +2,10 @@
 
 import json
 import logging
-import socket
 import threading
 import uuid
 from datetime import datetime
-from typing import Annotated, TypedDict
+from typing import Annotated, Callable, TypedDict
 
 from langchain_core.messages import (
     AIMessage,
@@ -50,16 +49,6 @@ class AgentState(TypedDict):
     error: str | None
 
 
-def _send_event(conn: socket.socket, event: dict) -> None:
-    """发送一条 ASCII-only JSONL 事件。"""
-    payload = json.dumps(
-        event,
-        ensure_ascii=True,
-        separators=(",", ":"),
-    )
-    conn.sendall(payload.encode("ascii") + b"\n")
-
-
 class UserSession:
     """一条 TCP 连接对应的用户会话。
 
@@ -71,7 +60,7 @@ class UserSession:
         self,
         user_id: int,
         sk_key: str,
-        conn: socket.socket,
+        sender: Callable[[dict], bool],
         model: str,
         account: dict,
     ):
@@ -80,7 +69,7 @@ class UserSession:
 
         self.user_id = user_id
         self.sk_key = sk_key
-        self.conn = conn
+        self.sender = sender
         self.model = model
 
         self.account = dict(account)
@@ -93,7 +82,6 @@ class UserSession:
             )
         )
         self.alive = True
-        self.lock = threading.Lock()
         self.messages: list[BaseMessage] = []
         self.llm = ChatOpenAI(
             model=model,
@@ -149,20 +137,15 @@ class UserSession:
         return self.alive
 
     def send(self, event: dict) -> bool:
-        """向客户端发送事件，自动附加 user_id。"""
+        """向客户端发送事件；编码、加锁、附加 user_id 由 sender 负责。"""
         if not self.alive:
             return False
 
-        payload = dict(event)
-        payload["user_id"] = self.user_id
+        if not self.sender(event):
+            self.alive = False
+            return False
 
-        with self.lock:
-            try:
-                _send_event(self.conn, payload)
-                return True
-            except Exception:
-                self.alive = False
-                return False
+        return True
 
     def _send_delta(self, text: str) -> bool:
         return self.send({

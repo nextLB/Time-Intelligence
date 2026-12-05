@@ -1,24 +1,15 @@
 # Try_Agent
 
-## MCP
-
-    运行可直接:
-        python ./feishu_main.py     (这是飞书的MCP工具接入)
-
 ## agent_harness_V1_0
 
-    运行后端（先激活 conda Agent 环境）:
+    分为Agent侧和Harness_app侧
 
-        conda activate Agent
-        ./run_engine.ps1
+    本地测试运行
+
+        首先启动配置好的独立的虚拟环境
+        
+            启动引擎侧: ./run_engine.ps1
+            启动用户侧: ./run_windows_app.ps1
     
-    运行用户使用界面
-
-        ./run_app.ps1
-
-
-## RAG
-
-    启动指定的虚拟环境直接运行： python ./build_RAG.py即可
-
+    run_android_app.ps1用于打包发布安卓手机版本的应用APP，package_windows.ps1用于打包发布windows系统上的应用APP
 

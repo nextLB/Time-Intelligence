@@ -16,11 +16,20 @@ AUDIO_FILE    = r"D:\Agent\Datasets\VOICE\test.wav"
 TTS_MODEL_DIR = r"D:\Agent\Datasets\VOICE\Models\vits-melo-tts-zh_en"
 TTS_OUTPUT    = r"D:\Agent\Datasets\VOICE\tts_output.wav"
 
+# 正文：不要在这里加占位符
 TEXT_TO_SPEAK = "你好，这是 MeloTTS 中英文混合语音合成测试。Hello, this is a local TTS test."
 
-SPEED        = 1.0      # 语速：>1 变快，<1 变慢
-SILENCE_SCALE = 1.0     # 1.0 = 不压缩句间静音（v2.x 必须在 GenerationConfig 里设）
-PAD_SECONDS  = 0.15     # 首尾垫静音，防止首尾被吞
+# 句首占位音节：替正文"挡刀"，解决句首字发音不清
+# 可选："嗯，" / "喂，" / "啊，" / ""（空前缀=不启用）
+TTS_PREFIX = "嗯，"
+
+SPEED         = 1.0     # 语速：>1 变快，<1 变慢（用 length_scale 时保持 1.0）
+SILENCE_SCALE = 1.0     # 1.0 = 不压缩句间静音
+PAD_SECONDS   = 0.15    # 首尾垫静音秒数
+
+# —— 响度归一化 ——
+TARGET_LOUDNESS_DB = -18.0   # 目标响度，越小越响：-15 更响，-20 更保守
+MAX_GAIN_DB        = 20.0    # 单帧最大提升量，防止放大底噪
 
 NUM_THREADS   = 4
 OUTPUT_DEVICE = 4        # 你的耳机 OHR730
@@ -104,7 +113,7 @@ def load_tts():
         model=model_file,
         lexicon=lexicon_file,
         tokens=tokens_file,
-        length_scale=1.2,      # 语速放慢，"你好"这类短词会拉长
+        length_scale=1.4,      # 语速放慢，短词发音更充分
         noise_scale=0.6,       # 略降，声音更干净稳定
         noise_scale_w=0.7,     # 节奏变化收一点
     )
@@ -133,7 +142,7 @@ def load_tts():
         ),
         rule_fsts=rule_fsts,
         max_num_sentences=2,   # 一次合成 2 句，减少句间被切碎
-        silence_scale=1.0,     # 你的版本在这里设，1.0 = 不压缩静音
+        silence_scale=1.0,     # 当前版本在这里设，1.0 = 不压缩静音
     )
     if not tts_config.validate():
         raise ValueError("MeloTTS 配置校验失败")
@@ -154,6 +163,41 @@ def synthesize(tts, text):
         return tts.generate_with_config(text, gen_cfg)
     print("   ℹ 当前版本无 GenerationConfig，回退到 generate()")
     return tts.generate(text, sid=0, speed=SPEED)
+
+
+def normalize_loudness(samples, sr, target_db=None, max_gain_db=None):
+    """分帧响度归一化：只提升弱段，不动已经很响的段，静音段不增益。"""
+    if target_db is None:
+        target_db = TARGET_LOUDNESS_DB
+    if max_gain_db is None:
+        max_gain_db = MAX_GAIN_DB
+
+    x = np.asarray(samples, dtype=np.float32)
+    hop, win = int(sr * 0.02), int(sr * 0.08)   # 20ms 步进，80ms 窗
+    if len(x) < win:
+        return x
+
+    n = 1 + (len(x) - win) // hop
+    rms = np.array([np.sqrt(np.mean(x[i*hop:i*hop+win]**2) + 1e-12) for i in range(n)])
+    db = 20 * np.log10(rms + 1e-9)
+
+    gain_db = np.clip(target_db - db, 0.0, max_gain_db)
+    gain_db = np.where(db < -55, 0.0, gain_db)     # 静音段保持安静
+    k = np.hanning(9); k /= k.sum()                # 平滑增益曲线，防爆音
+    gain_db = np.convolve(np.pad(gain_db, 4, mode='edge'), k, mode='valid')
+
+    centers = np.arange(n) * hop + win // 2
+    gains = np.interp(np.arange(len(x)), centers, 10 ** (gain_db / 20))
+    y = x * gains
+
+    peak = float(np.max(np.abs(y)))
+    if peak > 0.98:                                # 防削波
+        y *= 0.98 / peak
+
+    before = 20 * np.log10(np.sqrt(np.mean(x**2)) + 1e-9)
+    after  = 20 * np.log10(np.sqrt(np.mean(y**2)) + 1e-9)
+    print(f"   🔉 响度 {before:.1f} dB → {after:.1f} dB  |  峰值 {peak:.4f}")
+    return y.astype(np.float32)
 
 
 def pad_silence(samples, sr, seconds):
@@ -179,11 +223,14 @@ def resample(samples, src_sr, dst_sr):
 
 
 def run_tts(tts):
-    print(f"\n📝 待合成:\n   {TEXT_TO_SPEAK}")
-    print(f"🔊 speed = {SPEED}  (>1 变快，<1 变慢)  |  silence_scale = {SILENCE_SCALE}")
+    full_text = TTS_PREFIX + TEXT_TO_SPEAK
+    print(f"\n📝 原始文本:\n   {TEXT_TO_SPEAK}")
+    print(f"📝 实际合成（含占位前缀）:\n   {full_text}")
+    print(f"🔊 speed = {SPEED}  |  silence_scale = {SILENCE_SCALE}"
+          f"  |  目标响度 = {TARGET_LOUDNESS_DB} dB")
 
     t0 = time.time()
-    audio = synthesize(tts, TEXT_TO_SPEAK)
+    audio = synthesize(tts, full_text)
     elapsed = time.time() - t0
 
     if len(audio.samples) == 0:
@@ -191,7 +238,11 @@ def run_tts(tts):
         return
 
     sr = audio.sample_rate
-    samples = pad_silence(audio.samples, sr, PAD_SECONDS)
+
+    # 顺序很重要：先归一化响度，再垫静音（避免静音段参与响度计算）
+    samples = normalize_loudness(audio.samples, sr)
+    samples = pad_silence(samples, sr, PAD_SECONDS)
+
     dur = len(samples) / sr
     rtf = elapsed / dur if dur > 0 else float("inf")
     sf.write(TTS_OUTPUT, samples, sr, subtype="PCM_16")
@@ -203,8 +254,9 @@ def run_tts(tts):
     print(f"\n🔊 回放（设备 {OUTPUT_DEVICE}）...")
     try:
         play_samples = resample(samples, sr, PLAY_SR)
-        sd.play(play_samples, PLAY_SR, device=OUTPUT_DEVICE)
-        sd.wait()
+        # 若 scipy 缺失导致没重采样，就按原采样率播，避免变调
+        actual_sr = PLAY_SR if (sr == PLAY_SR or len(play_samples) != len(samples)) else sr
+        sd.play(play_samples, actual_sr, device=OUTPUT_DEVICE, blocking=True)
         print("✅ 回放完成")
     except Exception as e:
         print(f"⚠ 回放失败: {e}")

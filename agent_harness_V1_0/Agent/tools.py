@@ -6,7 +6,9 @@ from datetime import datetime
 
 from langchain_core.tools import tool
 
+from config import WEB_SEARCH_ENABLED
 from tools_registry import ToolRegistry
+from web_tools import fetch_page, web_search
 
 
 @tool
@@ -39,6 +41,12 @@ def create_default_registry() -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(get_current_datetime, executor="local")
     registry.register(run_windows_command, executor="client")
+
+    # 联网工具：引擎侧直连搜索 API，不经过客户端
+    if WEB_SEARCH_ENABLED:
+        registry.register(web_search, executor="local")
+        registry.register(fetch_page, executor="local")
+
     return registry
 
 
@@ -59,6 +67,10 @@ if __name__ == "__main__":
     registry = get_default_registry()
 
     print("已注册工具：", registry.names())
+
+    for name in registry.names():
+        print(f"  {name}  executor={registry.executor_of(name)}")
+
     print(
         "当前时间：",
         registry.invoke("get_current_datetime"),

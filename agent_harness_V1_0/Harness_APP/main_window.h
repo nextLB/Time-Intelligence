@@ -22,6 +22,7 @@ class QWidget;
 // 界面控件的引用集合，供控制器绑定和事件处理使用
 struct BackendUiRefs {
     QLineEdit *skKeyInput = nullptr;
+    QPushButton *loadKeyButton = nullptr;
     QPushButton *connectButton = nullptr;
     QPushButton *disconnectButton = nullptr;
     QPushButton *sendButton = nullptr;

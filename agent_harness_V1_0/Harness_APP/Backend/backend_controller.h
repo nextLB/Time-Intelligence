@@ -157,6 +157,9 @@ private:
     // ---------------- 图片附件 ----------------
     void onPickImages();
 
+    // ---------------- sk-key 文件加载 ----------------
+    void onLoadKeyClicked();
+
     // ---------------- 传输层回调 ----------------
     void onTransportConnected();
     void onTransportDisconnected();
@@ -182,6 +185,7 @@ private:
     bool m_socketFailureNotified = false;   // 避免 error + disconnected 重复提示
     bool m_imeComposing = false;            // 中文输入法是否正在预编辑
     QJsonObject m_pendingAuthRequest;       // 未连接时暂存的认证请求
+    QString m_lastKeyDir;                   // 上次选择 sk-key 文件的目录
 
     LocalToolExecutor m_localTools;         // 客户端工具执行器
 };

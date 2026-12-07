@@ -10,10 +10,12 @@
 #include <QBuffer>
 #include <QClipboard>
 #include <QDialog>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -35,6 +37,7 @@
 #include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QTextEdit>
 #include <QUrl>
@@ -62,6 +65,102 @@ namespace {
 constexpr int kMaxImages = 4;
 constexpr qint64 kMaxImageBytes = 5LL * 1024 * 1024;
 constexpr int kMaxImageEdge = 1568;
+
+// sk-key 最短长度（参考密钥为 sk- + 32 位）。
+constexpr int kMinSkKeyLength = 20;
+
+
+// 从文件文本里提取 sk-key：取首个非空、非注释行，并做格式校验。
+bool extractSkKey(
+    const QString &fileText,
+    QString *outKey,
+    QString *outError
+)
+{
+    QString text = fileText;
+
+    // 去掉可能存在的 UTF-8 BOM。
+    if (!text.isEmpty() && text.at(0) == QChar(0xFEFF)) {
+        text.remove(0, 1);
+    }
+
+    QString candidate;
+
+    const QStringList lines =
+        text.split(QRegularExpression("[\r\n]+"));
+
+    for (const QString &line : lines) {
+        const QString trimmed = line.trimmed();
+
+        if (trimmed.isEmpty()) {
+            continue;
+        }
+
+        if (trimmed.startsWith('#') ||
+            trimmed.startsWith("//")) {
+            continue;
+        }
+
+        candidate = trimmed;
+        break;
+    }
+
+    if (candidate.isEmpty()) {
+        *outError = "文件中没有可用的 sk-key";
+        return false;
+    }
+
+    // 兼容 "sk-key=sk-xxx" / "sk-key: sk-xxx" 写法。
+    const int eq = candidate.indexOf('=');
+    if (eq > 0 &&
+        candidate.left(eq).trimmed().compare(
+            "sk-key", Qt::CaseInsensitive) == 0) {
+        candidate = candidate.mid(eq + 1).trimmed();
+    }
+
+    static const QRegularExpression pattern(
+        QString("^sk-[A-Za-z0-9_-]{%1,}$")
+            .arg(kMinSkKeyLength)
+    );
+
+    if (!pattern.match(candidate).hasMatch()) {
+        *outError = "sk-key 格式不正确（应为 sk- 开头的密钥）";
+        return false;
+    }
+
+    *outKey = candidate;
+    return true;
+}
+
+
+// 读取本地文件并解析出 sk-key。
+bool loadSkKeyFromFile(
+    const QString &path,
+    QString *outKey,
+    QString *outError
+)
+{
+    QFile file(path);
+
+    if (!file.open(QIODevice::ReadOnly)) {
+        *outError = QString("无法打开文件：%1")
+                        .arg(file.errorString());
+        return false;
+    }
+
+    const QByteArray raw = file.readAll();
+    file.close();
+
+    QString text = QString::fromUtf8(raw);
+
+    // 非 UTF-8 文本时回退到本地编码。
+    if (text.isEmpty() && !raw.isEmpty()) {
+        text = QString::fromLocal8Bit(raw);
+    }
+
+    return extractSkKey(text, outKey, outError);
+}
+
 }
 
 
@@ -435,6 +534,13 @@ void BackendController::bindUi(const BackendUiRefs &refs)
     );
 
     QObject::connect(
+        refs.loadKeyButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onLoadKeyClicked(); }
+    );
+
+    QObject::connect(
         refs.sendButton,
         &QPushButton::clicked,
         this,
@@ -451,6 +557,50 @@ void BackendController::bindUi(const BackendUiRefs &refs)
     QObject::connect(
         refs.registerButton,
         &QPushButton::clicked,
+        this,
+        [this]() { onRegisterClicked(); }
+    );
+
+    // 回车键：登录页账号框跳到密码框，密码框直接登录；
+    // 注册页按邮箱→验证码→用户名→密码顺序跳转，最后一格提交注册。
+    QObject::connect(
+        refs.loginAccountInput,
+        &QLineEdit::returnPressed,
+        this,
+        [this]() { m_ui.loginPasswordInput->setFocus(); }
+    );
+
+    QObject::connect(
+        refs.loginPasswordInput,
+        &QLineEdit::returnPressed,
+        this,
+        [this]() { onLoginClicked(); }
+    );
+
+    QObject::connect(
+        refs.registerEmailInput,
+        &QLineEdit::returnPressed,
+        this,
+        [this]() { m_ui.registerCodeInput->setFocus(); }
+    );
+
+    QObject::connect(
+        refs.registerCodeInput,
+        &QLineEdit::returnPressed,
+        this,
+        [this]() { m_ui.registerUsernameInput->setFocus(); }
+    );
+
+    QObject::connect(
+        refs.registerUsernameInput,
+        &QLineEdit::returnPressed,
+        this,
+        [this]() { m_ui.registerPasswordInput->setFocus(); }
+    );
+
+    QObject::connect(
+        refs.registerPasswordInput,
+        &QLineEdit::returnPressed,
         this,
         [this]() { onRegisterClicked(); }
     );
@@ -724,6 +874,48 @@ void BackendController::disconnectFromHost()
 // ============================================================
 //  五、模型会话动作
 // ============================================================
+
+void BackendController::onLoadKeyClicked()
+{
+    const QString startDir = m_lastKeyDir.isEmpty()
+        ? QDir::homePath()
+        : m_lastKeyDir;
+
+    const QString path = QFileDialog::getOpenFileName(
+        m_ui.skKeyInput ? m_ui.skKeyInput->window() : nullptr,
+        "选择 sk-key 文件",
+        startDir,
+        "文本文件 (*.txt);;所有文件 (*)"
+    );
+
+    if (path.isEmpty()) {
+        return;
+    }
+
+    m_lastKeyDir = QFileInfo(path).absolutePath();
+
+    QString key;
+    QString error;
+
+    if (!loadSkKeyFromFile(path, &key, &error)) {
+        QMessageBox::warning(
+            m_ui.skKeyInput ? m_ui.skKeyInput->window() : nullptr,
+            "加载 sk-key 失败",
+            error
+        );
+        return;
+    }
+
+    m_ui.skKeyInput->setText(key);
+    m_ui.skKeyInput->setCursorPosition(key.size());
+    m_ui.skKeyInput->setFocus();
+
+    // 输入框是密码回显，用 tooltip 让用户确认已加载哪个文件。
+    m_ui.skKeyInput->setToolTip(
+        QString("已从文件加载：%1").arg(QFileInfo(path).fileName())
+    );
+}
+
 
 void BackendController::onConnectClicked()
 {

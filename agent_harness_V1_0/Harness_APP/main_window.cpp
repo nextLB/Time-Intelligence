@@ -124,6 +124,17 @@ MainWindow::MainWindow(QWidget *parent)
         QSizePolicy::Fixed
     );
 
+    auto *loadKeyButton = new QPushButton(
+        "加载Key",
+        connectionPanel
+    );
+
+    loadKeyButton->setObjectName("loadKeyButton");
+    loadKeyButton->setFixedHeight(34);
+    loadKeyButton->setMinimumWidth(80);
+    loadKeyButton->setCursor(Qt::PointingHandCursor);
+    loadKeyButton->setToolTip("从本地 .txt 文件加载 sk-key");
+
     auto *connectButton = new QPushButton(
         "连接",
         connectionPanel
@@ -777,6 +788,7 @@ MainWindow::MainWindow(QWidget *parent)
     // --------------------------------------------------------
 
     m_ui.skKeyInput = skKeyInput;
+    m_ui.loadKeyButton = loadKeyButton;
     m_ui.connectButton = connectButton;
     m_ui.disconnectButton = disconnectButton;
     m_ui.sendButton = sendButton;
@@ -918,45 +930,25 @@ void MainWindow::applyConnectionLayout(bool compact)
         delete item;
     }
 
-    for (int column = 0; column < 6; ++column) {
+    for (int column = 0; column < 8; ++column) {
         m_connectionLayout->setColumnStretch(column, 0);
     }
 
     if (compact) {
-        m_connectionLayout->addWidget(
-            m_ui.skKeyInput,
-            0,
-            0,
-            1,
-            3
-        );
-        m_connectionLayout->addWidget(
-            m_ui.connectButton,
-            1,
-            0
-        );
-        m_connectionLayout->addWidget(
-            m_ui.disconnectButton,
-            1,
-            1
-        );
-        m_connectionLayout->addWidget(
-            m_ui.profileButton,
-            1,
-            2
-        );
-        m_connectionLayout->addWidget(
-            m_ui.logoutButton,
-            2,
-            0
-        );
-        m_connectionLayout->addWidget(
-            m_ui.userIdLabel,
-            2,
-            1,
-            1,
-            2
-        );
+        // 第 0 行：sk-key 输入框横跨 3 列
+        m_connectionLayout->addWidget(m_ui.skKeyInput, 0, 0, 1, 3);
+
+        // 第 1 行：加载 / 连接 / 断开
+        m_connectionLayout->addWidget(m_ui.loadKeyButton, 1, 0);
+        m_connectionLayout->addWidget(m_ui.connectButton, 1, 1);
+        m_connectionLayout->addWidget(m_ui.disconnectButton, 1, 2);
+
+        // 第 2 行：个人信息 / 切换账号
+        m_connectionLayout->addWidget(m_ui.profileButton, 2, 0);
+        m_connectionLayout->addWidget(m_ui.logoutButton, 2, 1);
+
+        // 第 3 行：状态标签横跨 3 列
+        m_connectionLayout->addWidget(m_ui.userIdLabel, 3, 0, 1, 3);
 
         for (int column = 0; column < 3; ++column) {
             m_connectionLayout->setColumnStretch(column, 1);
@@ -965,16 +957,14 @@ void MainWindow::applyConnectionLayout(bool compact)
         return;
     }
 
-    m_connectionLayout->addWidget(m_ui.skKeyInput, 0, 0);
-    m_connectionLayout->addWidget(m_ui.connectButton, 0, 1);
-    m_connectionLayout->addWidget(
-        m_ui.disconnectButton,
-        0,
-        2
-    );
-    m_connectionLayout->addWidget(m_ui.profileButton, 0, 3);
-    m_connectionLayout->addWidget(m_ui.logoutButton, 0, 4);
-    m_connectionLayout->addWidget(m_ui.userIdLabel, 0, 5);
+    // 桌面：一行铺开。输入框横跨第 0、1 列，给“加载Key”腾出位置。
+    m_connectionLayout->addWidget(m_ui.skKeyInput, 0, 0, 1, 2);
+    m_connectionLayout->addWidget(m_ui.loadKeyButton, 0, 2);
+    m_connectionLayout->addWidget(m_ui.connectButton, 0, 3);
+    m_connectionLayout->addWidget(m_ui.disconnectButton, 0, 4);
+    m_connectionLayout->addWidget(m_ui.profileButton, 0, 5);
+    m_connectionLayout->addWidget(m_ui.logoutButton, 0, 6);
+    m_connectionLayout->addWidget(m_ui.userIdLabel, 0, 7);
     m_connectionLayout->setColumnStretch(0, 1);
 }
 

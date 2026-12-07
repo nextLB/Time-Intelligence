@@ -160,7 +160,8 @@ void applyDarkTheme(QApplication &app)
         }
 
         QPushButton#profileButton,
-        QPushButton#logoutButton {
+        QPushButton#logoutButton,
+        QPushButton#loadKeyButton {
             color: #DCE5EE;
             background-color: #1A2632;
             border: 1px solid #344454;
@@ -169,12 +170,14 @@ void applyDarkTheme(QApplication &app)
         }
 
         QPushButton#profileButton:hover,
-        QPushButton#logoutButton:hover {
+        QPushButton#logoutButton:hover,
+        QPushButton#loadKeyButton:hover {
             background-color: #223142;
         }
 
         QPushButton#profileButton:disabled,
-        QPushButton#logoutButton:disabled {
+        QPushButton#logoutButton:disabled,
+        QPushButton#loadKeyButton:disabled {
             color: #718078;
             background-color: #17212C;
         }

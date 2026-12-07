@@ -18,9 +18,9 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 # ============================ 全局配置 ============================
-MODEL_CACHE_DIR = r"D:\LB\Datasets\RAG\Models"
+MODEL_CACHE_DIR = r"D:\Agent\Datasets\RAG\Models"
 EMBED_MODEL_NAME = "BAAI/bge-small-zh-v1.5"
-CHROMA_DIR = r"D:\LB\Datasets\RAG\chroma_db"
+CHROMA_DIR = r"D:\Agent\Datasets\RAG\chroma_db"
 COLLECTION_NAME = "rag_docs"
 
 
@@ -242,7 +242,8 @@ def verify_vectorstore(vectorstore, query: str = "劳保鞋多久更换一次", 
 
 if __name__ == "__main__":
     # 指定要扫描的根文件夹（会递归搜索所有子目录下的 .pdf）
-    pdf_root = Path(r"D:\LB\Datasets\RAG\Documents")
+    # pdf_root = Path(r"D:\Agent\Datasets\RAG\Documents")
+    pdf_root = Path(r"D:\Agent\Datasets\RAG\Documents")
 
     if not pdf_root.exists():
         raise FileNotFoundError(f"文件夹不存在: {pdf_root}")

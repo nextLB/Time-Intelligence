@@ -95,7 +95,7 @@ RAG_COLLECTION_NAME = "rag_docs"
 RAG_ENABLED = True
 
 # 每次检索返回的条数
-RAG_TOP_K = 3
+RAG_TOP_K = 6
 
 
 # ============================================================

@@ -4,17 +4,20 @@
 
 #include <QMainWindow>
 
+class QAction;
+class QActionGroup;
 class QBoxLayout;
 class QDialog;
-class QGridLayout;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QMenu;
 class QPlainTextEdit;
 class QPushButton;
 class QResizeEvent;
 class QStackedWidget;
 class QTextEdit;
+class QToolButton;
 class QVBoxLayout;
 class QWidget;
 
@@ -27,6 +30,7 @@ struct BackendUiRefs {
     QPushButton *disconnectButton = nullptr;
     QPushButton *sendButton = nullptr;
     QLabel *userIdLabel = nullptr;
+    QLabel *accountAvatarLabel = nullptr;
 
     // 手机顶栏中间的状态标签（显示用户名/模型，不额外占高度）
     QLabel *phoneStatusLabel = nullptr;
@@ -66,6 +70,14 @@ struct BackendUiRefs {
     QPushButton *profileButton = nullptr;
     QPushButton *logoutButton = nullptr;
 
+    // 连接设置弹窗（原顶部连接面板）
+    QDialog *connectionDialog = nullptr;
+    QLabel *connectionStatusLabel = nullptr;
+
+    // 主题切换菜单项（由 BackendController 绑定，纯 UI）
+    QAction *themeNightAction = nullptr;
+    QAction *themeDayAction = nullptr;
+
     QDialog *profileDialog = nullptr;
     QLabel *profileAccountIdLabel = nullptr;
     QLabel *profileEmailLabel = nullptr;
@@ -92,9 +104,9 @@ protected:
 
 private:
     // 三档布局：
-    //   Desktop —— Windows 正常窗口，左侧历史 + 右侧聊天
-    //   Compact —— Windows 窄窗口 / 平板，左右布局但历史栏更窄
-    //   Phone   —— 手机，隐藏标题栏和连接面板，历史栏全屏切换
+    //   Desktop —— Windows 正常窗口，左侧栏 + 右侧聊天卡片
+    //   Compact —— Windows 窄窗口 / 平板，左右布局但侧栏更窄
+    //   Phone   —— 手机，隐藏标题栏和连接面板，侧栏/聊天全屏切换
     enum class LayoutMode
     {
         Desktop,
@@ -102,8 +114,13 @@ private:
         Phone
     };
 
+    // 构建左侧栏顶部的菜单、连接弹窗与主题菜单
+    void buildConnectionDialog();
+    void buildMainMenu();
+    void openConnectionDialog();
+    void showMainMenu();
+
     void updateResponsiveLayout();
-    void applyConnectionLayout(bool compact);
     void applyLayoutMode(LayoutMode mode);
 
     // 手机模式下的聊天/历史区域切换
@@ -111,11 +128,7 @@ private:
     void showPhoneHistoryArea();
     void togglePhoneHistory();
 
-    // 手机模式下连接面板的显示/隐藏
-    void setConnectionPanelVisible(bool visible);
-    void toggleConnectionPanel();
-
-    // 更新手机顶栏按钮文字（历史/返回、设置/收起）
+    // 更新手机顶栏按钮文字（历史/返回）
     void updateChatTopBar();
 
     BackendUiRefs m_ui;
@@ -123,11 +136,8 @@ private:
     QVBoxLayout *m_rootLayout = nullptr;
     QVBoxLayout *m_homeLayout = nullptr;
     QBoxLayout *m_mainLayout = nullptr;
-    QGridLayout *m_connectionLayout = nullptr;
 
-    QWidget *m_titleBar = nullptr;
     QWidget *m_chatTopBar = nullptr;
-    QWidget *m_connectionPanel = nullptr;
     QWidget *m_homeCanvas = nullptr;
     QWidget *m_historyPanel = nullptr;
     QWidget *m_authCard = nullptr;
@@ -137,12 +147,16 @@ private:
     QPlainTextEdit *m_messageInput = nullptr;
     QDialog *m_profileDialog = nullptr;
 
+    QToolButton *m_menuButton = nullptr;
+    QToolButton *m_phoneMenuButton = nullptr;
+    QMenu *m_mainMenu = nullptr;
+    QActionGroup *m_themeActionGroup = nullptr;
+    QDialog *m_connectionDialog = nullptr;
+
     QPushButton *m_historyToggleButton = nullptr;
-    QPushButton *m_connectionToggleButton = nullptr;
 
     LayoutMode m_layoutMode = LayoutMode::Desktop;
     bool m_phoneHistoryVisible = false;
-    bool m_connectionPanelVisible = true;
     bool m_layoutApplied = false;
 };
 

@@ -2,6 +2,7 @@
 
 #include "backend_renderer.h"
 #include "main_window.h"
+#include "ui_theme.h"
 
 #include <QDialog>
 #include <QJsonArray>
@@ -25,6 +26,11 @@
 //
 // 上半部分：界面状态控制（页面、按钮、整体复位、个人信息弹窗）。
 // 下半部分：handleBackendEvent 事件分发。
+//
+// 说明：
+//   - 本文件中的颜色来自 ui_theme 的当前主题，仅影响客户端显示；
+//   - displayMessages 仅用于主题切换时本地重绘；
+//   - 事件类型、字段、时序与 Agent 通信完全不变。
 // ============================================================
 
 
@@ -68,6 +74,28 @@ void setAccountLabel(
     if (ui.phoneStatusLabel) {
         ui.phoneStatusLabel->setText(phoneText);
         ui.phoneStatusLabel->setToolTip(text);
+    }
+
+    // UI-only：同步连接设置弹窗里的状态文字和侧栏头像，
+    // 不改变任何账号/连接业务逻辑。
+    if (ui.connectionStatusLabel) {
+        ui.connectionStatusLabel->setText(text);
+    }
+
+    if (ui.accountAvatarLabel) {
+        QString avatar = "?";
+
+        if (state.loggedIn) {
+            const QString name = state.accountUsername.isEmpty()
+                ? state.accountEmail
+                : state.accountUsername;
+
+            if (!name.isEmpty()) {
+                avatar = name.left(1).toUpper();
+            }
+        }
+
+        ui.accountAvatarLabel->setText(avatar);
     }
 }
 
@@ -258,6 +286,14 @@ void setBackendUiUnauthenticated(
     state.authBusy = false;
     state.accountBusy = false;
 
+    // UI-only：退出登录/断线时清空展示记录并收起连接弹窗。
+    // displayMessages 只用于主题重绘，不参与协议与历史存储。
+    state.displayMessages = QJsonArray();
+
+    if (ui.connectionDialog) {
+        ui.connectionDialog->hide();
+    }
+
     if (ui.connectButton) {
         ui.connectButton->setEnabled(false);
     }
@@ -415,6 +451,9 @@ void handleBackendEvent(
             ui.chatView->clear();
         }
 
+        // UI-only：新账号登录后清空主题重绘用的展示记录。
+        state.displayMessages = QJsonArray();
+
         setBackendUiDisconnected(ui, state);
         showChatPage(ui);
         setAuthStatus(ui, QString());
@@ -430,7 +469,7 @@ void handleBackendEvent(
             state,
             QString("登录成功：%1，请输入 sk-key 并点击连接")
                 .arg(name),
-            "#69D8C4"
+            themeColors(currentTheme()).accentHover
         );
 
         if (ui.skKeyInput) {
@@ -545,6 +584,11 @@ void handleBackendEvent(
         state.historyBusy = false;
         state.authBusy = false;
         state.accountBusy = false;
+
+        // UI-only：连接成功后自动收起连接设置弹窗。
+        if (ui.connectionDialog) {
+            ui.connectionDialog->hide();
+        }
         state.currentConversationId =
             event.value("conversation_id").toString();
         state.currentConversationTitle =
@@ -590,7 +634,7 @@ void handleBackendEvent(
             QString("已连接后端，账号=%1，模型=%2")
                 .arg(name)
                 .arg(state.model),
-            "#69D8C4"
+            themeColors(currentTheme()).accentHover
         );
     }
 
@@ -612,7 +656,7 @@ void handleBackendEvent(
                 ui,
                 state,
                 "连接失败：" + message,
-                "#FF6B7A"
+                themeColors(currentTheme()).error
             );
         } else {
             setAuthStatus(ui, "连接失败：" + message);
@@ -631,7 +675,7 @@ void handleBackendEvent(
             ui,
             state,
             "已断开模型连接，可重新输入 sk-key 连接",
-            "#778595"
+            themeColors(currentTheme()).textMuted
         );
     }
 
@@ -689,6 +733,23 @@ void handleBackendEvent(
             ui.chatView,
             event.value("usage").toObject()
         );
+
+        // UI-only：记录本轮助手回答，供主题切换时本地重绘。
+        {
+            const QJsonObject usage =
+                event.value("usage").toObject();
+
+            QJsonObject record;
+            record.insert("role", "assistant");
+            record.insert("content", state.assistantText);
+
+            if (!usage.isEmpty()) {
+                record.insert("usage", usage);
+            }
+
+            state.displayMessages.append(record);
+        }
+
         setHistoryControlsEnabled(ui, state);
         setAccountControlsEnabled(ui, state);
 
@@ -721,7 +782,7 @@ void handleBackendEvent(
                 .arg(textLength)
                 .arg(imageCount)
                 .arg((totalBytes + 1023) / 1024),
-            "#69D8C4"
+            themeColors(currentTheme()).accentHover
         );
 
         if (state.connected && ui.sendButton) {
@@ -858,7 +919,7 @@ void handleBackendEvent(
             ui,
             state,
             "历史会话：" + event.value("message").toString(),
-            "#FF6B7A"
+            themeColors(currentTheme()).error
         );
 
         // 加载失败时把列表选中项恢复到当前会话

@@ -1,9 +1,14 @@
 
 #include "main_window.h"
 
+#include "ui_theme.h"
+
 #include <QAbstractItemView>
+#include <QAction>
+#include <QActionGroup>
 #include <QBoxLayout>
 #include <QDialog>
+#include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -11,7 +16,9 @@
 #include <QLayout>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QPlainTextEdit>
+#include <QPoint>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScreen>
@@ -19,12 +26,18 @@
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTextEdit>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
 
 
 // ============================================================
 // 主窗口：只负责搭建界面，不处理业务逻辑
+//
+// 登录后的布局参考 WorkBuddy / DeepSeek：
+//   - 左侧栏：品牌 + 菜单 + 新建对话 + 历史列表 + 底部账号区
+//   - 右侧：独立聊天卡片，与侧栏留出明显间距
+//   - sk-key 连接设置收进左上角菜单
 // ============================================================
 
 MainWindow::MainWindow(QWidget *parent)
@@ -59,369 +72,17 @@ MainWindow::MainWindow(QWidget *parent)
 
 
     // --------------------------------------------------------
-    // 1. 标题栏
-    // --------------------------------------------------------
-
-    auto *titleBar = new QWidget(rootSurface);
-
-    titleBar->setObjectName("titleBar");
-    titleBar->setAttribute(Qt::WA_StyledBackground, true);
-    titleBar->setFixedHeight(48);
-
-    m_titleBar = titleBar;
-
-    auto *titleBarLayout = new QHBoxLayout(titleBar);
-
-    titleBarLayout->setContentsMargins(4, 0, 4, 0);
-    titleBarLayout->setSpacing(10);
-
-    auto *titleLabel = new QLabel(
-        "Agent Harness V1.0",
-        titleBar
-    );
-
-    titleLabel->setObjectName("appTitleLabel");
-
-    titleBarLayout->addStretch(1);
-    titleBarLayout->addWidget(titleLabel);
-    titleBarLayout->addStretch(1);
-
-    rootLayout->addWidget(titleBar);
-
-
-    // --------------------------------------------------------
-    // 2. 连接面板
-    // --------------------------------------------------------
-
-    auto *connectionPanel = new QWidget(rootSurface);
-
-    connectionPanel->setObjectName("connectionPanel");
-    connectionPanel->setAttribute(
-        Qt::WA_StyledBackground,
-        true
-    );
-
-    m_connectionPanel = connectionPanel;
-
-    auto *connectionLayout =
-        new QGridLayout(connectionPanel);
-
-    m_connectionLayout = connectionLayout;
-
-    connectionLayout->setContentsMargins(10, 8, 10, 8);
-    connectionLayout->setHorizontalSpacing(10);
-    connectionLayout->setVerticalSpacing(8);
-
-    auto *skKeyInput = new QLineEdit(connectionPanel);
-
-    skKeyInput->setObjectName("skKeyInput");
-    skKeyInput->setPlaceholderText("请输入 sk-key");
-    skKeyInput->setEchoMode(QLineEdit::Password);
-    skKeyInput->setFixedHeight(34);
-    skKeyInput->setMinimumWidth(0);
-    skKeyInput->setSizePolicy(
-        QSizePolicy::Expanding,
-        QSizePolicy::Fixed
-    );
-
-    auto *loadKeyButton = new QPushButton(
-        "加载Key",
-        connectionPanel
-    );
-
-    loadKeyButton->setObjectName("loadKeyButton");
-    loadKeyButton->setFixedHeight(34);
-    loadKeyButton->setMinimumWidth(80);
-    loadKeyButton->setCursor(Qt::PointingHandCursor);
-    loadKeyButton->setToolTip("从本地 .txt 文件加载 sk-key");
-
-    auto *connectButton = new QPushButton(
-        "连接",
-        connectionPanel
-    );
-
-    connectButton->setObjectName("connectButton");
-    connectButton->setFixedHeight(34);
-    connectButton->setMinimumWidth(80);
-    connectButton->setCursor(Qt::PointingHandCursor);
-    connectButton->setEnabled(false);
-
-    auto *disconnectButton = new QPushButton(
-        "断开",
-        connectionPanel
-    );
-
-    disconnectButton->setObjectName("disconnectButton");
-    disconnectButton->setFixedHeight(34);
-    disconnectButton->setMinimumWidth(80);
-    disconnectButton->setCursor(Qt::PointingHandCursor);
-    disconnectButton->setEnabled(false);
-
-    auto *profileButton = new QPushButton(
-        "个人信息",
-        connectionPanel
-    );
-
-    profileButton->setObjectName("profileButton");
-    profileButton->setFixedHeight(34);
-    profileButton->setMinimumWidth(80);
-    profileButton->setCursor(Qt::PointingHandCursor);
-    profileButton->setEnabled(false);
-
-    auto *logoutButton = new QPushButton(
-        "切换账号",
-        connectionPanel
-    );
-
-    logoutButton->setObjectName("logoutButton");
-    logoutButton->setFixedHeight(34);
-    logoutButton->setMinimumWidth(80);
-    logoutButton->setCursor(Qt::PointingHandCursor);
-    logoutButton->setEnabled(false);
-
-    auto *userIdLabel = new QLabel(
-        "未登录",
-        connectionPanel
-    );
-
-    userIdLabel->setObjectName("userIdLabel");
-
-    // 具体排列由 updateResponsiveLayout() 根据窗口宽度决定
-
-
-    // --------------------------------------------------------
-    // 3. 主区域：左侧历史栏 + 右侧对话区
-    // --------------------------------------------------------
-
-    auto *mainArea = new QWidget(rootSurface);
-
-    mainArea->setObjectName("mainArea");
-    mainArea->setAttribute(Qt::WA_StyledBackground, true);
-
-    auto *mainLayout = new QHBoxLayout(mainArea);
-
-    m_mainLayout = mainLayout;
-
-    mainLayout->setContentsMargins(0, 0, 0, 0);
-    mainLayout->setSpacing(12);
-
-
-    // --------------------------------------------------------
-    // 3.1 左侧历史会话栏
-    // --------------------------------------------------------
-
-    auto *historyPanel = new QWidget(mainArea);
-
-    historyPanel->setObjectName("historyPanel");
-    historyPanel->setAttribute(Qt::WA_StyledBackground, true);
-    historyPanel->setFixedWidth(240);
-
-    m_historyPanel = historyPanel;
-
-    auto *historyLayout = new QVBoxLayout(historyPanel);
-
-    historyLayout->setContentsMargins(10, 12, 10, 12);
-    historyLayout->setSpacing(8);
-
-    auto *historyTitleLabel = new QLabel(
-        "历史对话",
-        historyPanel
-    );
-
-    historyTitleLabel->setObjectName("historyTitleLabel");
-
-    auto *newConversationButton = new QPushButton(
-        "＋ 新建对话",
-        historyPanel
-    );
-
-    newConversationButton->setObjectName("newConversationButton");
-    newConversationButton->setFixedHeight(36);
-    newConversationButton->setCursor(Qt::PointingHandCursor);
-    newConversationButton->setEnabled(false);
-
-    auto *historyButtonRow = new QHBoxLayout();
-
-    historyButtonRow->setSpacing(8);
-
-    auto *refreshHistoryButton = new QPushButton(
-        "刷新",
-        historyPanel
-    );
-
-    refreshHistoryButton->setObjectName("refreshHistoryButton");
-    refreshHistoryButton->setFixedHeight(30);
-    refreshHistoryButton->setCursor(Qt::PointingHandCursor);
-    refreshHistoryButton->setEnabled(false);
-
-    auto *saveConversationButton = new QPushButton(
-        "保存",
-        historyPanel
-    );
-
-    saveConversationButton->setObjectName("saveConversationButton");
-    saveConversationButton->setFixedHeight(30);
-    saveConversationButton->setCursor(Qt::PointingHandCursor);
-    saveConversationButton->setEnabled(false);
-
-    historyButtonRow->addWidget(refreshHistoryButton);
-    historyButtonRow->addWidget(saveConversationButton);
-
-    auto *currentConversationLabel = new QLabel(
-        "当前：未连接",
-        historyPanel
-    );
-
-    currentConversationLabel->setObjectName(
-        "currentConversationLabel"
-    );
-    currentConversationLabel->setWordWrap(false);
-
-    auto *conversationList = new QListWidget(historyPanel);
-
-    conversationList->setObjectName("conversationList");
-    conversationList->setSelectionMode(
-        QAbstractItemView::SingleSelection
-    );
-    conversationList->setHorizontalScrollBarPolicy(
-        Qt::ScrollBarAlwaysOff
-    );
-    conversationList->setWordWrap(true);
-    conversationList->setEnabled(false);
-
-    historyLayout->addWidget(historyTitleLabel);
-    historyLayout->addWidget(newConversationButton);
-    historyLayout->addLayout(historyButtonRow);
-    historyLayout->addWidget(currentConversationLabel);
-    historyLayout->addWidget(conversationList, 1);
-
-    mainLayout->addWidget(historyPanel);
-
-
-    // --------------------------------------------------------
-    // 4. 对话区域
-    // --------------------------------------------------------
-
-    auto *homeCanvas = new QWidget(mainArea);
-
-    homeCanvas->setObjectName("homeCanvas");
-    homeCanvas->setAttribute(Qt::WA_StyledBackground, true);
-
-    m_homeCanvas = homeCanvas;
-
-    auto *homeLayout = new QVBoxLayout(homeCanvas);
-
-    m_homeLayout = homeLayout;
-
-    homeLayout->setContentsMargins(28, 28, 28, 24);
-    homeLayout->setSpacing(14);
-
-    auto *chatView = new QTextEdit(homeCanvas);
-
-    chatView->setObjectName("chatView");
-    chatView->setReadOnly(true);
-    chatView->setSizePolicy(
-        QSizePolicy::Expanding,
-        QSizePolicy::Expanding
-    );
-
-    homeLayout->addWidget(chatView);
-
-    auto *composerPanel = new QWidget(homeCanvas);
-
-    composerPanel->setObjectName("composerPanel");
-    composerPanel->setAttribute(
-        Qt::WA_StyledBackground,
-        true
-    );
-    composerPanel->setMaximumWidth(1400);
-    composerPanel->setSizePolicy(
-        QSizePolicy::Expanding,
-        QSizePolicy::Fixed
-    );
-
-    auto *composerLayout = new QVBoxLayout(composerPanel);
-
-    m_composerLayout = composerLayout;
-
-    composerLayout->setContentsMargins(16, 12, 16, 12);
-    composerLayout->setSpacing(10);
-
-    auto *attachmentBar = new QWidget(composerPanel);
-
-    attachmentBar->setObjectName("attachmentBar");
-    attachmentBar->setAttribute(Qt::WA_StyledBackground, true);
-    attachmentBar->hide();
-
-    auto *attachmentLayout = new QHBoxLayout(attachmentBar);
-
-    attachmentLayout->setContentsMargins(0, 0, 0, 0);
-    attachmentLayout->setSpacing(8);
-
-    composerLayout->addWidget(attachmentBar);
-
-    auto *messageInput = new QPlainTextEdit(composerPanel);
-
-    m_messageInput = messageInput;
-
-    messageInput->setObjectName("messageInput");
-    messageInput->setPlaceholderText(
-        "输入消息……（Enter 发送，Ctrl+Enter 换行）"
-    );
-    messageInput->setFixedHeight(82);
-    messageInput->setTabChangesFocus(false);
-
-    composerLayout->addWidget(messageInput);
-
-    auto *buttonLayout = new QHBoxLayout();
-
-    buttonLayout->addStretch(1);
-
-    auto *attachButton = new QPushButton("+", composerPanel);
-
-    attachButton->setObjectName("attachButton");
-    attachButton->setCursor(Qt::PointingHandCursor);
-    attachButton->setFixedSize(36, 36);
-    attachButton->setToolTip("添加图片");
-
-    buttonLayout->addWidget(attachButton);
-
-    auto *sendButton = new QPushButton(
-        "发送",
-        composerPanel
-    );
-
-    sendButton->setObjectName("sendButton");
-    sendButton->setCursor(Qt::PointingHandCursor);
-    sendButton->setMinimumWidth(88);
-    sendButton->setFixedHeight(36);
-    sendButton->setEnabled(false);
-
-    buttonLayout->addWidget(sendButton);
-
-    composerLayout->addLayout(buttonLayout);
-
-    auto *composerRow = new QHBoxLayout();
-
-    m_composerRow = composerRow;
-
-    composerRow->addStretch(1);
-    composerRow->addWidget(composerPanel);
-    composerRow->addStretch(1);
-
-    homeLayout->addLayout(composerRow);
-    homeLayout->setStretch(0, 1);
-
-    mainLayout->addWidget(homeCanvas, 1);
-
-
-    // --------------------------------------------------------
-    // 5. 登录 / 注册页与聊天页切换
+    // 1. 页面容器：登录页 / 聊天页
     // --------------------------------------------------------
 
     auto *pages = new QStackedWidget(rootSurface);
 
     pages->setObjectName("pages");
+
+
+    // --------------------------------------------------------
+    // 1.1 登录 / 注册页
+    // --------------------------------------------------------
 
     auto *authPage = new QWidget(pages);
 
@@ -432,6 +93,18 @@ MainWindow::MainWindow(QWidget *parent)
 
     authPageLayout->setContentsMargins(0, 0, 0, 0);
     authPageLayout->addStretch(1);
+
+    // 去掉全局标题栏后，登录页保留品牌标识
+    auto *authBrandLabel = new QLabel(
+        "Agent Harness V1.0",
+        authPage
+    );
+
+    authBrandLabel->setObjectName("authBrandLabel");
+    authBrandLabel->setAlignment(Qt::AlignCenter);
+
+    authPageLayout->addWidget(authBrandLabel);
+    authPageLayout->addSpacing(18);
 
     auto *authRow = new QHBoxLayout();
 
@@ -590,7 +263,11 @@ MainWindow::MainWindow(QWidget *parent)
     authPageLayout->addLayout(authRow);
     authPageLayout->addStretch(1);
 
-    // 聊天页
+
+    // --------------------------------------------------------
+    // 1.2 聊天页
+    // --------------------------------------------------------
+
     auto *chatPage = new QWidget(pages);
 
     chatPage->setObjectName("chatPage");
@@ -600,13 +277,13 @@ MainWindow::MainWindow(QWidget *parent)
     chatLayout->setContentsMargins(0, 0, 0, 0);
     chatLayout->setSpacing(12);
 
-    // 手机顶栏：历史 / 标题 / 连接设置。
+    // 手机顶栏：菜单 / 状态 / 历史。
     // 桌面和紧凑模式隐藏，不占用高度。
     auto *chatTopBar = new QWidget(chatPage);
 
     chatTopBar->setObjectName("chatTopBar");
     chatTopBar->setAttribute(Qt::WA_StyledBackground, true);
-    chatTopBar->setFixedHeight(34);
+    chatTopBar->setFixedHeight(38);
 
     m_chatTopBar = chatTopBar;
 
@@ -615,6 +292,21 @@ MainWindow::MainWindow(QWidget *parent)
     chatTopLayout->setContentsMargins(0, 0, 0, 0);
     chatTopLayout->setSpacing(6);
 
+    auto *phoneMenuButton = new QToolButton(chatTopBar);
+
+    phoneMenuButton->setObjectName("phoneMenuButton");
+    phoneMenuButton->setText("☰");
+    phoneMenuButton->setFixedSize(32, 30);
+    phoneMenuButton->setCursor(Qt::PointingHandCursor);
+    phoneMenuButton->setToolTip("菜单");
+
+    m_phoneMenuButton = phoneMenuButton;
+
+    auto *phoneTitleLabel = new QLabel("Harness", chatTopBar);
+
+    phoneTitleLabel->setObjectName("phoneTitleLabel");
+    phoneTitleLabel->setAlignment(Qt::AlignCenter);
+
     auto *historyToggleButton = new QPushButton("历史", chatTopBar);
 
     historyToggleButton->setObjectName("phoneHistoryButton");
@@ -622,31 +314,317 @@ MainWindow::MainWindow(QWidget *parent)
     historyToggleButton->setMinimumWidth(56);
     historyToggleButton->setCursor(Qt::PointingHandCursor);
 
-    auto *phoneTitleLabel = new QLabel("Harness", chatTopBar);
-
-    phoneTitleLabel->setObjectName("phoneTitleLabel");
-    phoneTitleLabel->setAlignment(Qt::AlignCenter);
-
-    auto *connectionToggleButton = new QPushButton("设置", chatTopBar);
-
-    connectionToggleButton->setObjectName("phoneSettingsButton");
-    connectionToggleButton->setFixedHeight(28);
-    connectionToggleButton->setMinimumWidth(56);
-    connectionToggleButton->setCursor(Qt::PointingHandCursor);
-
     m_historyToggleButton = historyToggleButton;
-    m_connectionToggleButton = connectionToggleButton;
 
-    chatTopLayout->addWidget(historyToggleButton);
+    chatTopLayout->addWidget(phoneMenuButton);
     chatTopLayout->addStretch(1);
     chatTopLayout->addWidget(phoneTitleLabel);
     chatTopLayout->addStretch(1);
-    chatTopLayout->addWidget(connectionToggleButton);
+    chatTopLayout->addWidget(historyToggleButton);
 
     chatTopBar->hide();
 
     chatLayout->addWidget(chatTopBar);
-    chatLayout->addWidget(connectionPanel);
+
+
+    // --------------------------------------------------------
+    // 1.3 主区域：左侧栏 + 右侧聊天卡片
+    // --------------------------------------------------------
+
+    auto *mainArea = new QWidget(chatPage);
+
+    mainArea->setObjectName("mainArea");
+    mainArea->setAttribute(Qt::WA_StyledBackground, true);
+
+    auto *mainLayout = new QHBoxLayout(mainArea);
+
+    m_mainLayout = mainLayout;
+
+    mainLayout->setContentsMargins(0, 0, 0, 0);
+    mainLayout->setSpacing(20);
+
+
+    // 1.3.1 左侧栏（沿用 historyPanel 对象名，保持原有样式命名）
+    auto *sidebar = new QWidget(mainArea);
+
+    sidebar->setObjectName("historyPanel");
+    sidebar->setAttribute(Qt::WA_StyledBackground, true);
+    sidebar->setFixedWidth(280);
+
+    m_historyPanel = sidebar;
+
+    auto *sidebarLayout = new QVBoxLayout(sidebar);
+
+    sidebarLayout->setContentsMargins(12, 12, 12, 12);
+    sidebarLayout->setSpacing(8);
+
+    // 品牌行：品牌 + 左上角菜单
+    auto *brandRow = new QWidget(sidebar);
+
+    brandRow->setObjectName("brandRow");
+
+    auto *brandRowLayout = new QHBoxLayout(brandRow);
+
+    brandRowLayout->setContentsMargins(2, 0, 2, 0);
+    brandRowLayout->setSpacing(8);
+
+    auto *brandTitle = new QLabel("Agent Harness", brandRow);
+
+    brandTitle->setObjectName("brandTitle");
+
+    auto *menuButton = new QToolButton(brandRow);
+
+    menuButton->setObjectName("sidebarMenuButton");
+    menuButton->setText("☰");
+    menuButton->setFixedSize(32, 32);
+    menuButton->setCursor(Qt::PointingHandCursor);
+    menuButton->setToolTip("菜单");
+
+    m_menuButton = menuButton;
+
+    brandRowLayout->addWidget(brandTitle);
+    brandRowLayout->addStretch(1);
+    brandRowLayout->addWidget(menuButton);
+
+    sidebarLayout->addWidget(brandRow);
+
+    // 新建对话
+    auto *newConversationButton = new QPushButton(
+        "＋ 新建对话",
+        sidebar
+    );
+
+    newConversationButton->setObjectName("newConversationButton");
+    newConversationButton->setFixedHeight(36);
+    newConversationButton->setCursor(Qt::PointingHandCursor);
+    newConversationButton->setEnabled(false);
+
+    sidebarLayout->addWidget(newConversationButton);
+
+    // 历史标题 + 刷新 / 保存
+    auto *historyHeaderRow = new QHBoxLayout();
+
+    historyHeaderRow->setSpacing(8);
+
+    auto *historyTitleLabel = new QLabel("历史对话", sidebar);
+
+    historyTitleLabel->setObjectName("historyTitleLabel");
+
+    auto *refreshHistoryButton = new QPushButton("刷新", sidebar);
+
+    refreshHistoryButton->setObjectName("refreshHistoryButton");
+    refreshHistoryButton->setFixedHeight(26);
+    refreshHistoryButton->setCursor(Qt::PointingHandCursor);
+    refreshHistoryButton->setEnabled(false);
+
+    auto *saveConversationButton = new QPushButton("保存", sidebar);
+
+    saveConversationButton->setObjectName("saveConversationButton");
+    saveConversationButton->setFixedHeight(26);
+    saveConversationButton->setCursor(Qt::PointingHandCursor);
+    saveConversationButton->setEnabled(false);
+
+    historyHeaderRow->addWidget(historyTitleLabel);
+    historyHeaderRow->addStretch(1);
+    historyHeaderRow->addWidget(refreshHistoryButton);
+    historyHeaderRow->addWidget(saveConversationButton);
+
+    sidebarLayout->addLayout(historyHeaderRow);
+
+    auto *currentConversationLabel = new QLabel(
+        "当前：未连接",
+        sidebar
+    );
+
+    currentConversationLabel->setObjectName(
+        "currentConversationLabel"
+    );
+    currentConversationLabel->setWordWrap(false);
+
+    sidebarLayout->addWidget(currentConversationLabel);
+
+    auto *conversationList = new QListWidget(sidebar);
+
+    conversationList->setObjectName("conversationList");
+    conversationList->setSelectionMode(
+        QAbstractItemView::SingleSelection
+    );
+    conversationList->setHorizontalScrollBarPolicy(
+        Qt::ScrollBarAlwaysOff
+    );
+    conversationList->setWordWrap(true);
+    conversationList->setEnabled(false);
+
+    sidebarLayout->addWidget(conversationList, 1);
+
+    // 分隔线
+    auto *sidebarSeparator = new QFrame(sidebar);
+
+    sidebarSeparator->setObjectName("sidebarSeparator");
+    sidebarSeparator->setFrameShape(QFrame::HLine);
+    sidebarSeparator->setFixedHeight(1);
+
+    sidebarLayout->addWidget(sidebarSeparator);
+
+    // 底部账号区：头像 + 用户名/模型 + 个人信息 + 切换账号
+    auto *accountRow = new QWidget(sidebar);
+
+    accountRow->setObjectName("accountRow");
+
+    auto *accountRowLayout = new QHBoxLayout(accountRow);
+
+    accountRowLayout->setContentsMargins(2, 4, 2, 2);
+    accountRowLayout->setSpacing(8);
+
+    auto *accountAvatarLabel = new QLabel("?", accountRow);
+
+    accountAvatarLabel->setObjectName("accountAvatar");
+    accountAvatarLabel->setFixedSize(32, 32);
+    accountAvatarLabel->setAlignment(Qt::AlignCenter);
+
+    auto *userIdLabel = new QLabel("未登录", accountRow);
+
+    userIdLabel->setObjectName("userIdLabel");
+    userIdLabel->setSizePolicy(
+        QSizePolicy::Expanding,
+        QSizePolicy::Preferred
+    );
+
+    auto *profileButton = new QPushButton("⚙", accountRow);
+
+    profileButton->setObjectName("profileButton");
+    profileButton->setFixedSize(30, 30);
+    profileButton->setCursor(Qt::PointingHandCursor);
+    profileButton->setToolTip("个人信息");
+    profileButton->setEnabled(false);
+
+    auto *logoutButton = new QPushButton("切换", accountRow);
+
+    logoutButton->setObjectName("logoutButton");
+    logoutButton->setFixedHeight(30);
+    logoutButton->setCursor(Qt::PointingHandCursor);
+    logoutButton->setEnabled(false);
+
+    accountRowLayout->addWidget(accountAvatarLabel);
+    accountRowLayout->addWidget(userIdLabel, 1);
+    accountRowLayout->addWidget(profileButton);
+    accountRowLayout->addWidget(logoutButton);
+
+    sidebarLayout->addWidget(accountRow);
+
+    mainLayout->addWidget(sidebar);
+
+
+    // 1.3.2 右侧聊天卡片
+    auto *homeCanvas = new QWidget(mainArea);
+
+    homeCanvas->setObjectName("homeCanvas");
+    homeCanvas->setAttribute(Qt::WA_StyledBackground, true);
+
+    m_homeCanvas = homeCanvas;
+
+    auto *homeLayout = new QVBoxLayout(homeCanvas);
+
+    m_homeLayout = homeLayout;
+
+    homeLayout->setContentsMargins(28, 28, 28, 24);
+    homeLayout->setSpacing(14);
+
+    auto *chatView = new QTextEdit(homeCanvas);
+
+    chatView->setObjectName("chatView");
+    chatView->setReadOnly(true);
+    chatView->setSizePolicy(
+        QSizePolicy::Expanding,
+        QSizePolicy::Expanding
+    );
+
+    homeLayout->addWidget(chatView);
+
+    auto *composerPanel = new QWidget(homeCanvas);
+
+    composerPanel->setObjectName("composerPanel");
+    composerPanel->setAttribute(
+        Qt::WA_StyledBackground,
+        true
+    );
+    composerPanel->setMaximumWidth(1400);
+    composerPanel->setSizePolicy(
+        QSizePolicy::Expanding,
+        QSizePolicy::Fixed
+    );
+
+    auto *composerLayout = new QVBoxLayout(composerPanel);
+
+    m_composerLayout = composerLayout;
+
+    composerLayout->setContentsMargins(16, 12, 16, 12);
+    composerLayout->setSpacing(10);
+
+    auto *attachmentBar = new QWidget(composerPanel);
+
+    attachmentBar->setObjectName("attachmentBar");
+    attachmentBar->setAttribute(Qt::WA_StyledBackground, true);
+    attachmentBar->hide();
+
+    auto *attachmentLayout = new QHBoxLayout(attachmentBar);
+
+    attachmentLayout->setContentsMargins(0, 0, 0, 0);
+    attachmentLayout->setSpacing(8);
+
+    composerLayout->addWidget(attachmentBar);
+
+    auto *messageInput = new QPlainTextEdit(composerPanel);
+
+    m_messageInput = messageInput;
+
+    messageInput->setObjectName("messageInput");
+    messageInput->setPlaceholderText(
+        "输入消息……（Enter 发送，Ctrl+Enter 换行）"
+    );
+    messageInput->setFixedHeight(82);
+    messageInput->setTabChangesFocus(false);
+
+    composerLayout->addWidget(messageInput);
+
+    auto *buttonLayout = new QHBoxLayout();
+
+    buttonLayout->addStretch(1);
+
+    auto *attachButton = new QPushButton("+", composerPanel);
+
+    attachButton->setObjectName("attachButton");
+    attachButton->setCursor(Qt::PointingHandCursor);
+    attachButton->setFixedSize(36, 36);
+    attachButton->setToolTip("添加图片");
+
+    buttonLayout->addWidget(attachButton);
+
+    auto *sendButton = new QPushButton("发送", composerPanel);
+
+    sendButton->setObjectName("sendButton");
+    sendButton->setCursor(Qt::PointingHandCursor);
+    sendButton->setMinimumWidth(88);
+    sendButton->setFixedHeight(36);
+    sendButton->setEnabled(false);
+
+    buttonLayout->addWidget(sendButton);
+
+    composerLayout->addLayout(buttonLayout);
+
+    auto *composerRow = new QHBoxLayout();
+
+    m_composerRow = composerRow;
+
+    composerRow->addStretch(1);
+    composerRow->addWidget(composerPanel);
+    composerRow->addStretch(1);
+
+    homeLayout->addLayout(composerRow);
+    homeLayout->setStretch(0, 1);
+
+    mainLayout->addWidget(homeCanvas, 1);
+
     chatLayout->addWidget(mainArea, 1);
 
     pages->addWidget(authPage);
@@ -654,13 +632,13 @@ MainWindow::MainWindow(QWidget *parent)
     pages->setCurrentWidget(authPage);
 
     rootLayout->addWidget(pages);
-    rootLayout->setStretch(1, 1);
+    rootLayout->setStretch(0, 1);
 
     setCentralWidget(rootSurface);
 
 
     // --------------------------------------------------------
-    // 6. 个人信息弹窗
+    // 2. 个人信息弹窗
     // --------------------------------------------------------
 
     auto *profileDialog = new QDialog(this);
@@ -784,15 +762,26 @@ MainWindow::MainWindow(QWidget *parent)
 
 
     // --------------------------------------------------------
-    // 7. 保存控件引用
+    // 3. 连接设置弹窗（原顶部连接面板）
     // --------------------------------------------------------
 
-    m_ui.skKeyInput = skKeyInput;
-    m_ui.loadKeyButton = loadKeyButton;
-    m_ui.connectButton = connectButton;
-    m_ui.disconnectButton = disconnectButton;
+    buildConnectionDialog();
+
+
+    // --------------------------------------------------------
+    // 4. 左上角菜单
+    // --------------------------------------------------------
+
+    buildMainMenu();
+
+
+    // --------------------------------------------------------
+    // 5. 保存控件引用
+    // --------------------------------------------------------
+
     m_ui.sendButton = sendButton;
     m_ui.userIdLabel = userIdLabel;
+    m_ui.accountAvatarLabel = accountAvatarLabel;
     m_ui.phoneStatusLabel = phoneTitleLabel;
     m_ui.messageInput = messageInput;
     m_ui.chatView = chatView;
@@ -849,10 +838,10 @@ MainWindow::MainWindow(QWidget *parent)
     );
 
     QObject::connect(
-        connectionToggleButton,
-        &QPushButton::clicked,
+        phoneMenuButton,
+        &QToolButton::clicked,
         this,
-        [this]() { toggleConnectionPanel(); }
+        [this]() { showMainMenu(); }
     );
 
     // 点击历史会话后自动回到聊天区（手机模式）
@@ -881,35 +870,206 @@ MainWindow::MainWindow(QWidget *parent)
         }
     );
 
-    // 手机模式下点击“连接”且 sk-key 非空时，自动收起连接面板，
-    // 把空间让给聊天区。
-    QObject::connect(
-        connectButton,
-        &QPushButton::clicked,
-        this,
-        [this, skKeyInput]() {
-            if (m_layoutMode == LayoutMode::Phone &&
-                !skKeyInput->text().trimmed().isEmpty()) {
-                setConnectionPanelVisible(false);
-            }
-        }
-    );
-
-    // 从登录页回到聊天页时，重新显示连接面板，
-    // 保证用户能看到 sk-key 输入框。
-    QObject::connect(
-        pages,
-        &QStackedWidget::currentChanged,
-        this,
-        [this](int) {
-            if (m_ui.pages &&
-                m_ui.pages->currentWidget() == m_ui.chatPage) {
-                setConnectionPanelVisible(true);
-            }
-        }
-    );
-
     updateResponsiveLayout();
+}
+
+
+// ============================================================
+// 连接设置弹窗
+// ============================================================
+
+void MainWindow::buildConnectionDialog()
+{
+    m_connectionDialog = new QDialog(this);
+    m_connectionDialog->setObjectName("connectionDialog");
+    m_connectionDialog->setWindowTitle("连接设置");
+    m_connectionDialog->setModal(true);
+    m_connectionDialog->setFixedWidth(460);
+
+    auto *layout = new QVBoxLayout(m_connectionDialog);
+
+    layout->setContentsMargins(22, 20, 22, 18);
+    layout->setSpacing(12);
+
+    auto *titleLabel = new QLabel("连接设置", m_connectionDialog);
+
+    titleLabel->setObjectName("connectionTitleLabel");
+
+    auto *skKeyInput = new QLineEdit(m_connectionDialog);
+
+    skKeyInput->setObjectName("skKeyInput");
+    skKeyInput->setPlaceholderText("请输入 sk-key");
+    skKeyInput->setEchoMode(QLineEdit::Password);
+    skKeyInput->setFixedHeight(34);
+
+    auto *loadKeyButton = new QPushButton(
+        "加载Key",
+        m_connectionDialog
+    );
+
+    loadKeyButton->setObjectName("loadKeyButton");
+    loadKeyButton->setFixedHeight(34);
+    loadKeyButton->setMinimumWidth(80);
+    loadKeyButton->setCursor(Qt::PointingHandCursor);
+    loadKeyButton->setToolTip("从本地 .txt 文件加载 sk-key");
+
+    auto *connectButton = new QPushButton(
+        "连接",
+        m_connectionDialog
+    );
+
+    connectButton->setObjectName("connectButton");
+    connectButton->setFixedHeight(34);
+    connectButton->setMinimumWidth(80);
+    connectButton->setCursor(Qt::PointingHandCursor);
+    connectButton->setEnabled(false);
+
+    auto *disconnectButton = new QPushButton(
+        "断开",
+        m_connectionDialog
+    );
+
+    disconnectButton->setObjectName("disconnectButton");
+    disconnectButton->setFixedHeight(34);
+    disconnectButton->setMinimumWidth(80);
+    disconnectButton->setCursor(Qt::PointingHandCursor);
+    disconnectButton->setEnabled(false);
+
+    auto *connectionStatusLabel = new QLabel(
+        "未登录",
+        m_connectionDialog
+    );
+
+    connectionStatusLabel->setObjectName("connectionStatusLabel");
+
+    auto *closeButton = new QPushButton(
+        "关闭",
+        m_connectionDialog
+    );
+
+    closeButton->setObjectName("connectionCloseButton");
+    closeButton->setFixedHeight(32);
+    closeButton->setCursor(Qt::PointingHandCursor);
+
+    auto *grid = new QGridLayout();
+
+    grid->setHorizontalSpacing(8);
+    grid->setVerticalSpacing(10);
+
+    grid->addWidget(skKeyInput, 0, 0, 1, 3);
+    grid->addWidget(loadKeyButton, 1, 0);
+    grid->addWidget(connectButton, 1, 1);
+    grid->addWidget(disconnectButton, 1, 2);
+    grid->addWidget(connectionStatusLabel, 2, 0, 1, 3);
+
+    layout->addWidget(titleLabel);
+    layout->addLayout(grid);
+    layout->addWidget(closeButton);
+
+    QObject::connect(
+        closeButton,
+        &QPushButton::clicked,
+        m_connectionDialog,
+        &QDialog::hide
+    );
+
+    m_connectionDialog->hide();
+
+    // 原连接面板控件保持同一对象，BackendController 的信号绑定不受影响。
+    m_ui.skKeyInput = skKeyInput;
+    m_ui.loadKeyButton = loadKeyButton;
+    m_ui.connectButton = connectButton;
+    m_ui.disconnectButton = disconnectButton;
+    m_ui.connectionStatusLabel = connectionStatusLabel;
+    m_ui.connectionDialog = m_connectionDialog;
+}
+
+
+// ============================================================
+// 左上角菜单
+// ============================================================
+
+void MainWindow::buildMainMenu()
+{
+    m_mainMenu = new QMenu(this);
+
+    auto *connectionAction = m_mainMenu->addAction("连接设置…");
+
+    QObject::connect(
+        connectionAction,
+        &QAction::triggered,
+        this,
+        [this]() { openConnectionDialog(); }
+    );
+
+    auto *themeMenu = m_mainMenu->addMenu("界面主题");
+
+    m_themeActionGroup = new QActionGroup(this);
+    m_themeActionGroup->setExclusive(true);
+
+    auto *nightAction = themeMenu->addAction("暗夜");
+
+    nightAction->setCheckable(true);
+    nightAction->setChecked(currentTheme() == AppTheme::Night);
+    m_themeActionGroup->addAction(nightAction);
+    m_ui.themeNightAction = nightAction;
+
+    auto *dayAction = themeMenu->addAction("白昼");
+
+    dayAction->setCheckable(true);
+    dayAction->setChecked(currentTheme() == AppTheme::Day);
+    m_themeActionGroup->addAction(dayAction);
+    m_ui.themeDayAction = dayAction;
+
+    m_mainMenu->addSeparator();
+
+    auto *refreshAction = m_mainMenu->addAction("刷新历史");
+
+    QObject::connect(
+        refreshAction,
+        &QAction::triggered,
+        this,
+        [this]() {
+            if (m_ui.refreshHistoryButton) {
+                m_ui.refreshHistoryButton->click();
+            }
+        }
+    );
+
+    if (m_menuButton) {
+        m_menuButton->setMenu(m_mainMenu);
+        m_menuButton->setPopupMode(QToolButton::InstantPopup);
+    }
+}
+
+
+void MainWindow::openConnectionDialog()
+{
+    if (!m_connectionDialog) {
+        return;
+    }
+
+    m_connectionDialog->show();
+    m_connectionDialog->raise();
+    m_connectionDialog->activateWindow();
+
+    if (m_ui.skKeyInput) {
+        m_ui.skKeyInput->setFocus();
+    }
+}
+
+
+void MainWindow::showMainMenu()
+{
+    if (!m_mainMenu || !m_phoneMenuButton) {
+        return;
+    }
+
+    m_mainMenu->popup(
+        m_phoneMenuButton->mapToGlobal(
+            QPoint(0, m_phoneMenuButton->height() + 4)
+        )
+    );
 }
 
 
@@ -917,55 +1077,6 @@ void MainWindow::resizeEvent(QResizeEvent *event)
 {
     QMainWindow::resizeEvent(event);
     updateResponsiveLayout();
-}
-
-
-void MainWindow::applyConnectionLayout(bool compact)
-{
-    if (!m_connectionLayout) {
-        return;
-    }
-
-    while (QLayoutItem *item = m_connectionLayout->takeAt(0)) {
-        delete item;
-    }
-
-    for (int column = 0; column < 8; ++column) {
-        m_connectionLayout->setColumnStretch(column, 0);
-    }
-
-    if (compact) {
-        // 第 0 行：sk-key 输入框横跨 3 列
-        m_connectionLayout->addWidget(m_ui.skKeyInput, 0, 0, 1, 3);
-
-        // 第 1 行：加载 / 连接 / 断开
-        m_connectionLayout->addWidget(m_ui.loadKeyButton, 1, 0);
-        m_connectionLayout->addWidget(m_ui.connectButton, 1, 1);
-        m_connectionLayout->addWidget(m_ui.disconnectButton, 1, 2);
-
-        // 第 2 行：个人信息 / 切换账号
-        m_connectionLayout->addWidget(m_ui.profileButton, 2, 0);
-        m_connectionLayout->addWidget(m_ui.logoutButton, 2, 1);
-
-        // 第 3 行：状态标签横跨 3 列
-        m_connectionLayout->addWidget(m_ui.userIdLabel, 3, 0, 1, 3);
-
-        for (int column = 0; column < 3; ++column) {
-            m_connectionLayout->setColumnStretch(column, 1);
-        }
-
-        return;
-    }
-
-    // 桌面：一行铺开。输入框横跨第 0、1 列，给“加载Key”腾出位置。
-    m_connectionLayout->addWidget(m_ui.skKeyInput, 0, 0, 1, 2);
-    m_connectionLayout->addWidget(m_ui.loadKeyButton, 0, 2);
-    m_connectionLayout->addWidget(m_ui.connectButton, 0, 3);
-    m_connectionLayout->addWidget(m_ui.disconnectButton, 0, 4);
-    m_connectionLayout->addWidget(m_ui.profileButton, 0, 5);
-    m_connectionLayout->addWidget(m_ui.logoutButton, 0, 6);
-    m_connectionLayout->addWidget(m_ui.userIdLabel, 0, 7);
-    m_connectionLayout->setColumnStretch(0, 1);
 }
 
 
@@ -1037,41 +1148,11 @@ void MainWindow::togglePhoneHistory()
 }
 
 
-void MainWindow::setConnectionPanelVisible(bool visible)
-{
-    m_connectionPanelVisible = visible;
-
-    if (m_connectionPanel) {
-        m_connectionPanel->setVisible(
-            m_layoutMode == LayoutMode::Phone ? visible : true
-        );
-    }
-
-    updateChatTopBar();
-}
-
-
-void MainWindow::toggleConnectionPanel()
-{
-    if (m_layoutMode != LayoutMode::Phone) {
-        return;
-    }
-
-    setConnectionPanelVisible(!m_connectionPanelVisible);
-}
-
-
 void MainWindow::updateChatTopBar()
 {
     if (m_historyToggleButton) {
         m_historyToggleButton->setText(
             m_phoneHistoryVisible ? "返回" : "历史"
-        );
-    }
-
-    if (m_connectionToggleButton) {
-        m_connectionToggleButton->setText(
-            m_connectionPanelVisible ? "收起" : "设置"
         );
     }
 }
@@ -1096,42 +1177,40 @@ void MainWindow::applyLayoutMode(LayoutMode mode)
         );
     }
 
-    // 标题栏：手机隐藏，紧凑模式略矮
-    if (m_titleBar) {
-        m_titleBar->setVisible(!phone);
-        m_titleBar->setFixedHeight(compact ? 40 : 48);
-    }
-
+    // 手机顶栏只在手机模式显示
     if (m_chatTopBar) {
         m_chatTopBar->setVisible(phone);
-    }
-
-    // 连接面板：桌面单行，紧凑/手机三行紧凑网格
-    applyConnectionLayout(mode != LayoutMode::Desktop);
-
-    if (m_connectionPanel) {
-        m_connectionPanel->setVisible(
-            phone ? m_connectionPanelVisible : true
-        );
     }
 
     // 主区域始终左右排列；手机通过隐藏其中一侧实现全屏切换
     if (m_mainLayout) {
         m_mainLayout->setDirection(QBoxLayout::LeftToRight);
         m_mainLayout->setSpacing(
-            phone ? 8 : (compact ? 10 : 12)
+            phone ? 8 : (compact ? 14 : 20)
         );
     }
 
-    if (phone) {
-        // 手机：默认聊天区，历史栏隐藏且不固定尺寸
-        m_phoneHistoryVisible = false;
-
-        if (m_historyPanel) {
+    if (m_historyPanel) {
+        if (phone) {
+            // 手机：取消固定宽度，历史页全屏显示
             m_historyPanel->setMinimumWidth(0);
             m_historyPanel->setMaximumWidth(QWIDGETSIZE_MAX);
             m_historyPanel->setMinimumHeight(0);
             m_historyPanel->setMaximumHeight(QWIDGETSIZE_MAX);
+        } else {
+            m_historyPanel->setMinimumHeight(0);
+            m_historyPanel->setMaximumHeight(QWIDGETSIZE_MAX);
+            m_historyPanel->setFixedWidth(
+                mode == LayoutMode::Desktop ? 280 : 240
+            );
+        }
+    }
+
+    if (phone) {
+        // 手机：默认聊天区，历史栏隐藏
+        m_phoneHistoryVisible = false;
+
+        if (m_historyPanel) {
             m_historyPanel->hide();
         }
 
@@ -1144,15 +1223,10 @@ void MainWindow::applyLayoutMode(LayoutMode mode)
             m_mainLayout->setStretch(1, 1);
         }
     } else {
-        // 桌面/紧凑：历史栏常驻左侧
+        // 桌面/紧凑：侧栏常驻左侧
         m_phoneHistoryVisible = false;
 
         if (m_historyPanel) {
-            m_historyPanel->setMinimumHeight(0);
-            m_historyPanel->setMaximumHeight(QWIDGETSIZE_MAX);
-            m_historyPanel->setFixedWidth(
-                mode == LayoutMode::Desktop ? 240 : 200
-            );
             m_historyPanel->show();
         }
 
@@ -1223,11 +1297,6 @@ void MainWindow::applyLayoutMode(LayoutMode mode)
             mode == LayoutMode::Desktop ? 470 : QWIDGETSIZE_MAX
         );
     }
-
-    // 把连接面板状态应用到界面
-    setConnectionPanelVisible(
-        phone ? m_connectionPanelVisible : true
-    );
 
     updateChatTopBar();
 }

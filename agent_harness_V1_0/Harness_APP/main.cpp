@@ -23,7 +23,8 @@ int main(int argc, char *argv[])
     app.setOrganizationName("PersonalProjects");
     app.setWindowIcon(QIcon(":/resources/1.png"));
 
-    applyDarkTheme(app);
+    // 启动时读取上次保存的主题（暗夜/白昼），默认暗夜。
+    applyTheme(app, loadThemeSetting());
 
     MainWindow window;
 

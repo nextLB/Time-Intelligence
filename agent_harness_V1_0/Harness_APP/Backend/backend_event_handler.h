@@ -17,6 +17,7 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QJsonArray>
 #include <QString>
 
 class QTimer;
@@ -67,6 +68,12 @@ struct BackendState
     QString currentConversationId;      // 当前会话 ID
     QString currentConversationTitle;   // 当前会话标题
     bool historyBusy = false;           // 是否正在执行历史请求
+
+    // ---------------- UI 展示记录 ----------------
+    // 仅客户端使用：保存已渲染的 user/assistant 记录，
+    // 主题切换时据此完整重绘聊天区。
+    // 不参与任何请求/响应，也不影响服务端历史会话逻辑。
+    QJsonArray displayMessages;
 
     // ---------------- 账号 ----------------
     bool loggedIn = false;          // 是否已登录

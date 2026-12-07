@@ -137,6 +137,13 @@ void renderHistoryMessages(
     const QJsonArray &messages
 );
 
+// 主题切换后，用 BackendState::displayMessages 在本地重绘聊天区。
+// 纯客户端 UI 操作，不发起任何网络请求。
+void rerenderChatForTheme(
+    const BackendUiRefs &ui,
+    BackendState &state
+);
+
 // 在聊天区追加一条系统提示（指定颜色）。
 void appendChatNotice(
     const BackendUiRefs &ui,

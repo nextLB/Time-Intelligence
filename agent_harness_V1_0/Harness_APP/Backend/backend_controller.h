@@ -28,6 +28,7 @@
 #include "backend_transport.h"
 #include "local_tools.h"
 #include "main_window.h"
+#include "ui_theme.h"
 
 class QEvent;
 class QImage;
@@ -175,6 +176,11 @@ private:
         const QString &callId,
         const QJsonObject &result
     );
+
+    // ---------------- 主题切换（纯 UI） ----------------
+    // 只更新 QPalette/QSS 并请求聊天区本地重绘；
+    // 不修改任何请求、事件或连接逻辑。
+    void applyAppTheme(AppTheme theme);
 
 private:
     BackendTransport m_transport;           // TCP 传输层

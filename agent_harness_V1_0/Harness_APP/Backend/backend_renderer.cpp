@@ -2,6 +2,7 @@
 
 #include "backend_event_handler.h"
 #include "main_window.h"
+#include "ui_theme.h"
 
 #include <QColor>
 #include <QFont>
@@ -25,7 +26,20 @@
 //   2. 历史会话列表
 //   3. 聊天区消息与流式回答
 //   4. 工具调用块
+//
+// 注意：聊天区文字颜色全部来自当前主题（ui_theme.h）。
+// 切换主题后由 rerenderChatForTheme 用 displayMessages 重绘，
+// 不涉及任何网络/协议逻辑。
 // ============================================================
+
+namespace {
+
+const ThemeColors &uiTheme()
+{
+    return themeColors(currentTheme());
+}
+
+} // namespace
 
 
 // ============================================================
@@ -94,7 +108,7 @@ void insertUsageLine(
 
     QTextCharFormat format;
 
-    format.setForeground(QColor("#7C8B9A"));
+    format.setForeground(QColor(uiTheme().textMuted));
     format.setFontPointSize(9);
 
     cursor.insertText(text, format);
@@ -231,8 +245,8 @@ static void insertInlineMarkdown(
 
                 QTextCharFormat format = base;
                 format.setFontFamilies({QStringLiteral("Consolas")});
-                format.setForeground(QColor("#F2C97D"));
-                format.setBackground(QColor("#0B1016"));
+                format.setForeground(QColor(uiTheme().warning));
+                format.setBackground(QColor(uiTheme().codeBg));
 
                 cursor.insertText(
                     text.mid(i + 1, close - i - 1),
@@ -259,7 +273,7 @@ void insertMarkdown(
 {
     QTextCharFormat base;
 
-    base.setForeground(QColor("#DCE5EE"));
+    base.setForeground(QColor(uiTheme().textSoft));
     base.setFontWeight(QFont::Normal);
 
     const QStringList lines = text.split(QChar('\n'));
@@ -278,8 +292,8 @@ void insertMarkdown(
         if (inCodeBlock) {
             QTextCharFormat codeFormat;
             codeFormat.setFontFamilies({QStringLiteral("Consolas")});
-            codeFormat.setForeground(QColor("#C9D1D9"));
-            codeFormat.setBackground(QColor("#0B1016"));
+            codeFormat.setForeground(QColor(uiTheme().codeText));
+            codeFormat.setBackground(QColor(uiTheme().codeBg));
 
             cursor.insertText(line, codeFormat);
             cursor.insertText(QStringLiteral("\n"), base);
@@ -307,7 +321,7 @@ void insertMarkdown(
                 {0.0, 20.0, 18.0, 16.0, 15.0, 14.0, 14.0};
 
             QTextCharFormat heading = base;
-            heading.setForeground(QColor("#E6EDF3"));
+            heading.setForeground(QColor(uiTheme().text));
             heading.setFontWeight(QFont::Bold);
             heading.setFontPointSize(headingSizes[level]);
 
@@ -327,7 +341,7 @@ void insertMarkdown(
             trimmed == QStringLiteral("___")) {
 
             QTextCharFormat rule = base;
-            rule.setForeground(QColor("#344454"));
+            rule.setForeground(QColor(uiTheme().border));
 
             cursor.insertText(QString(40, QChar(0x2500)), rule);
             cursor.insertText(QStringLiteral("\n"), base);
@@ -337,7 +351,7 @@ void insertMarkdown(
         // 引用 >
         if (trimmed.startsWith(QStringLiteral("> "))) {
             QTextCharFormat quote = base;
-            quote.setForeground(QColor("#9FB0C0"));
+            quote.setForeground(QColor(uiTheme().textMuted));
             quote.setFontItalic(true);
 
             cursor.insertText(
@@ -590,14 +604,14 @@ void renderHistoryMessages(
             insertChatText(
                 ui.chatView,
                 QStringLiteral("助手"),
-                "#54CDB7",
+                uiTheme().accent,
                 QFont::Bold
             );
 
             insertChatText(
                 ui.chatView,
                 QStringLiteral("\n"),
-                "#E6EDF3",
+                uiTheme().text,
                 QFont::Normal
             );
 
@@ -625,6 +639,27 @@ void renderHistoryMessages(
 
     ui.chatView->moveCursor(QTextCursor::End);
     ui.chatView->ensureCursorVisible();
+
+    // UI-only：保存一份展示记录，供主题切换时本地重绘。
+    // 该字段不参与协议、不写入历史文件。
+    state.displayMessages = messages;
+}
+
+
+void rerenderChatForTheme(
+    const BackendUiRefs &ui,
+    BackendState &state
+)
+{
+    if (!ui.chatView) {
+        return;
+    }
+
+    // 使用当前 displayMessages 重新走一次历史消息渲染。
+    // 不发送任何请求，只更新本地 QTextDocument。
+    const QJsonArray messages = state.displayMessages;
+
+    renderHistoryMessages(ui, state, messages);
 }
 
 
@@ -649,7 +684,7 @@ void renderAssistant(
     // 角色标签
     QTextCharFormat label;
 
-    label.setForeground(QColor("#54CDB7"));
+    label.setForeground(QColor(uiTheme().accent));
     label.setFontWeight(QFont::Bold);
 
     cursor.insertText(QStringLiteral("助手"), label);
@@ -686,7 +721,7 @@ void finalizeAssistant(
     insertChatText(
         chatView,
         QStringLiteral("\n"),
-        "#DCE5EE",
+        uiTheme().textSoft,
         QFont::Normal
     );
 }
@@ -800,14 +835,14 @@ void appendChatUserMessage(
     insertChatText(
         ui.chatView,
         QStringLiteral("你"),
-        "#69D8C4",
+        uiTheme().accentHover,
         QFont::Bold
     );
 
     insertChatText(
         ui.chatView,
         QStringLiteral("\n"),
-        "#E6EDF3",
+        uiTheme().text,
         QFont::Normal
     );
 
@@ -838,7 +873,7 @@ void appendChatError(
     insertChatText(
         chatView,
         QStringLiteral("失败：") + message + QStringLiteral("\n\n"),
-        "#FF6B7A",
+        uiTheme().error,
         QFont::Normal
     );
 }
@@ -887,27 +922,27 @@ static void renderToolBlock(
     cursor.removeSelectedText();
 
     QTextCharFormat dim;
-    dim.setForeground(QColor("#9FB0C0"));
+    dim.setForeground(QColor(uiTheme().textMuted));
 
     QTextCharFormat label;
-    label.setForeground(QColor("#F2C97D"));
+    label.setForeground(QColor(uiTheme().warning));
     label.setFontWeight(QFont::Bold);
 
     QTextCharFormat cmdFmt;
     cmdFmt.setFontFamilies({QStringLiteral("Consolas")});
-    cmdFmt.setForeground(QColor("#E6EDF3"));
-    cmdFmt.setBackground(QColor("#0B1016"));
+    cmdFmt.setForeground(QColor(uiTheme().text));
+    cmdFmt.setBackground(QColor(uiTheme().codeBg));
 
     QTextCharFormat outFmt;
     outFmt.setFontFamilies({QStringLiteral("Consolas")});
-    outFmt.setForeground(QColor("#C9D1D9"));
+    outFmt.setForeground(QColor(uiTheme().codeText));
 
     QTextCharFormat okFmt;
-    okFmt.setForeground(QColor("#69D8C4"));
+    okFmt.setForeground(QColor(uiTheme().accentHover));
     okFmt.setFontWeight(QFont::Bold);
 
     QTextCharFormat badFmt;
-    badFmt.setForeground(QColor("#FF6B7A"));
+    badFmt.setForeground(QColor(uiTheme().error));
     badFmt.setFontWeight(QFont::Bold);
 
     cursor.insertText(QStringLiteral("┌─ 工具调用 "), dim);

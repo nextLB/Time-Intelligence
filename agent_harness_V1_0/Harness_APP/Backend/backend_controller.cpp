@@ -53,6 +53,11 @@
 //
 // 上半部分：BackendImageAttachments 图片附件管理。
 // 下半部分：BackendController 动作编排与传输回调。
+//
+// 说明：
+//   - 本次界面改版只调整控件摆放与显示颜色；
+//   - 连接、发送、历史、工具等现有动作逻辑保持不变；
+//   - 主题切换仅更新 QPalette/QSS 与本地聊天区重绘。
 // ============================================================
 
 
@@ -449,7 +454,7 @@ BackendController::BackendController(
                   m_ui,
                   m_state,
                   message,
-                  "#FF6B7A"
+                  themeColors(currentTheme()).error
               );
           }
       ),
@@ -712,6 +717,25 @@ void BackendController::bindUi(const BackendUiRefs &refs)
     // 输入框上的 Enter/Ctrl+Enter 与粘贴也由这里统一处理
     enableImageDrop(refs.messageInput);
     enableImageDrop(refs.chatView);
+
+    // UI-only：主题菜单项。只影响客户端绘制，不涉及协议。
+    if (refs.themeNightAction) {
+        QObject::connect(
+            refs.themeNightAction,
+            &QAction::triggered,
+            this,
+            [this]() { applyAppTheme(AppTheme::Night); }
+        );
+    }
+
+    if (refs.themeDayAction) {
+        QObject::connect(
+            refs.themeDayAction,
+            &QAction::triggered,
+            this,
+            [this]() { applyAppTheme(AppTheme::Day); }
+        );
+    }
 }
 
 
@@ -1228,15 +1252,28 @@ void BackendController::onSendClicked()
             m_ui,
             m_state,
             "尚未连接后端，请先连接",
-            "#778595"
+            themeColors(currentTheme()).textMuted
         );
 
         return;
     }
 
+    // UI-only：记录已发送的用户消息，供主题切换时本地重绘。
+    // 不参与协议，也不写入服务端历史（历史仍由引擎负责）。
+    const auto rememberUserMessage = [this](const QString &text) {
+        QJsonObject record;
+        record.insert("role", "user");
+        record.insert("content", text);
+        m_state.displayMessages.append(record);
+    };
+
     // 有图片：走 multimodal_hybrid
     if (hasImages) {
         const QJsonArray images = m_images.toJson();
+
+        const QString displayText = message.isEmpty()
+            ? QString("（图片 %1 张）").arg(m_images.count())
+            : message;
 
         sendRequest(
             makeMultimodalHybridRequest(
@@ -1250,11 +1287,10 @@ void BackendController::onSendClicked()
         appendChatUserMessage(
             m_ui,
             m_state,
-            message.isEmpty()
-                ? QString("（图片 %1 张）")
-                      .arg(m_images.count())
-                : message
+            displayText
         );
+
+        rememberUserMessage(displayText);
 
         m_ui.messageInput->clear();
         m_ui.messageInput->setFocus();
@@ -1273,6 +1309,8 @@ void BackendController::onSendClicked()
     );
 
     appendChatUserMessage(m_ui, m_state, message);
+
+    rememberUserMessage(message);
 
     m_ui.messageInput->clear();
     m_ui.messageInput->setFocus();
@@ -1506,7 +1544,50 @@ void BackendController::sendRequest(
 
 
 // ============================================================
-//  十二、客户端工具桥
+//  十二、主题切换（纯客户端 UI）
+//
+// 这里只改 QPalette/QSS 和聊天区重绘，
+// 不发送请求、不修改事件处理、不影响连接/工具逻辑。
+// ============================================================
+
+void BackendController::applyAppTheme(AppTheme theme)
+{
+    // 流式输出或工具执行中不重绘，避免破坏当前渲染块位置。
+    if (m_state.assistantActive ||
+        m_state.historyBusy ||
+        !m_state.activeToolCallId.isEmpty()) {
+
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "正在生成或执行工具，请结束后再切换主题",
+            themeColors(currentTheme()).textMuted
+        );
+        return;
+    }
+
+    applyTheme(*qApp, theme);
+    saveThemeSetting(theme);
+
+    if (m_ui.themeNightAction) {
+        m_ui.themeNightAction->setChecked(
+            theme == AppTheme::Night
+        );
+    }
+
+    if (m_ui.themeDayAction) {
+        m_ui.themeDayAction->setChecked(
+            theme == AppTheme::Day
+        );
+    }
+
+    // 使用客户端保存的展示记录重绘聊天区，不访问网络。
+    rerenderChatForTheme(m_ui, m_state);
+}
+
+
+// ============================================================
+//  十三、客户端工具桥
 // ============================================================
 
 void BackendController::onToolCallRequest(const QJsonObject &event)
@@ -1520,7 +1601,7 @@ void BackendController::onToolCallRequest(const QJsonObject &event)
             m_ui,
             m_state,
             "收到非法 tool_call_request",
-            "#FF6B7A"
+            themeColors(currentTheme()).error
         );
         return;
     }

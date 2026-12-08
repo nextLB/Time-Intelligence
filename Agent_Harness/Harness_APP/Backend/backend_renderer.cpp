@@ -1054,17 +1054,26 @@ void setCurrentConversationLabel(
         return;
     }
 
-    if (!state.connected) {
+    if (!state.connected && !state.loggedIn) {
         ui.currentConversationLabel->setText("当前：未连接");
         ui.currentConversationLabel->setToolTip(QString());
         return;
     }
 
-    const QString title = state.currentConversationTitle.isEmpty()
-        ? QStringLiteral("新对话")
-        : state.currentConversationTitle;
+    QString title = state.currentConversationTitle;
 
-    const QString fullText = QStringLiteral("当前：") + title;
+    if (title.isEmpty()) {
+        title = state.loggedIn
+            ? QStringLiteral("未选择对话")
+            : QStringLiteral("新对话");
+    }
+
+    QString fullText = QStringLiteral("当前：") + title;
+
+    if (!state.connected) {
+        fullText += QStringLiteral("（未连接）");
+    }
+
     const QString elided = ui.currentConversationLabel->fontMetrics()
         .elidedText(fullText, Qt::ElideRight, 190);
 

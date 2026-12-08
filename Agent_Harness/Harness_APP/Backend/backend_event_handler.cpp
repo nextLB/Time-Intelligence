@@ -4,6 +4,8 @@
 #include "main_window.h"
 #include "ui_theme.h"
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -13,6 +15,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QTextEdit>
@@ -169,6 +172,25 @@ void setAuthControlsEnabled(
     if (ui.registerButton) {
         ui.registerButton->setEnabled(enabled);
     }
+
+    // 已保存账号控件与登录/注册输入框同步启停。
+    if (ui.savedAccountCombo) {
+        ui.savedAccountCombo->setEnabled(enabled);
+    }
+
+    if (ui.deleteSavedAccountButton) {
+        const int accountId = ui.savedAccountCombo
+            ? ui.savedAccountCombo->currentData().toInt()
+            : 0;
+
+        ui.deleteSavedAccountButton->setEnabled(
+            enabled && accountId > 0
+        );
+    }
+
+    if (ui.rememberPasswordCheck) {
+        ui.rememberPasswordCheck->setEnabled(enabled);
+    }
 }
 
 
@@ -177,25 +199,29 @@ void setHistoryControlsEnabled(
     const BackendState &state
 )
 {
-    const bool enabled =
-        state.connected &&
+    // 历史浏览只依赖账号登录，不再依赖 sk-key / 模型会话。
+    const bool accountReady =
+        state.loggedIn &&
         !state.assistantActive &&
         !state.historyBusy;
 
+    // 新建（服务端）和手动保存仍需要模型会话。
+    const bool sessionReady = accountReady && state.connected;
+
     if (ui.newConversationButton) {
-        ui.newConversationButton->setEnabled(enabled);
+        ui.newConversationButton->setEnabled(accountReady);
     }
 
     if (ui.refreshHistoryButton) {
-        ui.refreshHistoryButton->setEnabled(enabled);
+        ui.refreshHistoryButton->setEnabled(accountReady);
     }
 
     if (ui.saveConversationButton) {
-        ui.saveConversationButton->setEnabled(enabled);
+        ui.saveConversationButton->setEnabled(sessionReady);
     }
 
     if (ui.conversationList) {
-        ui.conversationList->setEnabled(enabled);
+        ui.conversationList->setEnabled(accountReady);
     }
 }
 
@@ -233,7 +259,8 @@ void setAccountControlsEnabled(
 
 void setBackendUiDisconnected(
     const BackendUiRefs &ui,
-    BackendState &state
+    BackendState &state,
+    bool keepHistory
 )
 {
     // 先停掉流式渲染和工具渲染，避免断线后定时器继续操作控件。
@@ -244,9 +271,12 @@ void setBackendUiDisconnected(
     state.userId = 0;
     state.skKey.clear();
     state.model.clear();
-    state.currentConversationId.clear();
-    state.currentConversationTitle.clear();
     state.historyBusy = false;
+
+    if (!keepHistory) {
+        state.currentConversationId.clear();
+        state.currentConversationTitle.clear();
+    }
 
     if (ui.connectButton) {
         ui.connectButton->setEnabled(state.loggedIn);
@@ -260,9 +290,21 @@ void setBackendUiDisconnected(
         ui.sendButton->setEnabled(false);
     }
 
+    // 未连接模型时禁止输入和传图，历史浏览不受影响。
+    if (ui.messageInput) {
+        ui.messageInput->setEnabled(false);
+        ui.messageInput->setPlaceholderText(
+            "输入 sk-key 连接后可对话"
+        );
+    }
+
+    if (ui.attachButton) {
+        ui.attachButton->setEnabled(false);
+    }
+
     setAccountLabel(ui, state);
 
-    if (ui.conversationList) {
+    if (!keepHistory && ui.conversationList) {
         ui.conversationList->clear();
     }
 
@@ -330,6 +372,7 @@ void setBackendUiUnauthenticated(
     showAuthPage(ui);
     setAuthControlsEnabled(ui, state);
     setAccountControlsEnabled(ui, state);
+    setHistoryControlsEnabled(ui, state);
 }
 
 
@@ -467,8 +510,10 @@ void handleBackendEvent(
         appendChatNotice(
             ui,
             state,
-            QString("登录成功：%1，请输入 sk-key 并点击连接")
-                .arg(name),
+            QString(
+                "登录成功：%1，正在加载历史对话；"
+                "输入 sk-key 连接后可继续聊天"
+            ).arg(name),
             themeColors(currentTheme()).accentHover
         );
 
@@ -617,6 +662,18 @@ void handleBackendEvent(
             ui.sendButton->setEnabled(true);
         }
 
+        // 模型连接成功，恢复输入与传图。
+        if (ui.messageInput) {
+            ui.messageInput->setEnabled(true);
+            ui.messageInput->setPlaceholderText(
+                "输入消息……（Enter 发送，Ctrl+Enter 换行）"
+            );
+        }
+
+        if (ui.attachButton) {
+            ui.attachButton->setEnabled(true);
+        }
+
         setAccountLabel(ui, state);
         setCurrentConversationLabel(ui, state);
         setHistoryControlsEnabled(ui, state);
@@ -648,7 +705,8 @@ void handleBackendEvent(
 
         state.authBusy = false;
 
-        setBackendUiDisconnected(ui, state);
+        // 账号仍登录时保留历史列表和当前查看的对话。
+        setBackendUiDisconnected(ui, state, true);
         setAuthControlsEnabled(ui, state);
 
         if (state.loggedIn) {
@@ -669,7 +727,8 @@ void handleBackendEvent(
     // --------------------------------------------------------
 
     else if (eventType == "disconnected") {
-        setBackendUiDisconnected(ui, state);
+        // 模型会话结束，但账号仍登录，历史仍可浏览。
+        setBackendUiDisconnected(ui, state, true);
 
         appendChatNotice(
             ui,
@@ -905,6 +964,107 @@ void handleBackendEvent(
             if (!title.isEmpty()) {
                 state.currentConversationTitle = title;
             }
+        }
+
+        setCurrentConversationLabel(ui, state);
+        setHistoryControlsEnabled(ui, state);
+
+        if (state.connected && !state.assistantActive && ui.sendButton) {
+            ui.sendButton->setEnabled(true);
+        }
+    }
+
+    // --------------------------------------------------------
+    // 10.5 历史会话删除完成
+    // --------------------------------------------------------
+
+    else if (eventType == "history_deleted") {
+        state.historyBusy = false;
+
+        const QString conversationId =
+            event.value("conversation_id").toString();
+        const QJsonObject newConversation =
+            event.value("new_conversation").toObject();
+
+        if (ui.conversationList && !conversationId.isEmpty()) {
+            QListWidgetItem *item = findConversationItem(
+                ui.conversationList,
+                conversationId
+            );
+
+            if (item) {
+                delete ui.conversationList->takeItem(
+                    ui.conversationList->row(item)
+                );
+            }
+        }
+
+        const bool deletedCurrent =
+            !conversationId.isEmpty()
+            && conversationId == state.currentConversationId;
+
+        if (!newConversation.isEmpty()) {
+            // 删除的是服务端当前会话，UserSession 已重置为
+            // 一个新的空会话，客户端同步切换。
+            resetAssistantRenderState(state);
+            resetToolRenderState(state);
+
+            state.currentConversationId = newConversation
+                .value("conversation_id")
+                .toString();
+            state.currentConversationTitle = newConversation
+                .value("title")
+                .toString("新对话");
+
+            if (ui.chatView) {
+                ui.chatView->clear();
+            }
+
+            state.displayMessages = QJsonArray();
+
+            if (ui.conversationList) {
+                ui.conversationList->clearSelection();
+                ui.conversationList->setCurrentItem(nullptr);
+            }
+
+            appendChatNotice(
+                ui,
+                state,
+                "已删除当前对话，已切换到新对话",
+                themeColors(currentTheme()).accentHover
+            );
+        } else if (deletedCurrent) {
+            // 未连接模型时删除当前正在查看的对话。
+            resetAssistantRenderState(state);
+            resetToolRenderState(state);
+
+            state.currentConversationId.clear();
+            state.currentConversationTitle.clear();
+
+            if (ui.chatView) {
+                ui.chatView->clear();
+            }
+
+            state.displayMessages = QJsonArray();
+
+            if (ui.conversationList) {
+                ui.conversationList->clearSelection();
+                ui.conversationList->setCurrentItem(nullptr);
+            }
+
+            appendChatNotice(
+                ui,
+                state,
+                "已删除对话",
+                themeColors(currentTheme()).textMuted
+            );
+        } else {
+            appendChatNotice(
+                ui,
+                state,
+                "已删除对话",
+                themeColors(currentTheme()).textMuted
+            );
         }
 
         setCurrentConversationLabel(ui, state);

@@ -32,6 +32,7 @@ from config import (
     EMAIL_CODE_PEPPER,
     EMAIL_CODE_RESEND_SECONDS,
     EMAIL_CODE_TTL_SECONDS,
+    HISTORY_ROOT_DIR,
     HOST,
     MODEL,
     MULTIMODAL_INFER_ENABLED,
@@ -48,6 +49,7 @@ from config import (
     SMTP_USE_SSL,
     SMTP_USER,
 )
+from conversation_store import ConversationStore
 from email_sender import EmailSender
 from user_session import UserSession
 
@@ -442,6 +444,7 @@ class AgentEngine:
                             conn,
                             request,
                             session,
+                            account,
                         )
 
                     elif request_type == "history_load":
@@ -449,6 +452,7 @@ class AgentEngine:
                             conn,
                             request,
                             session,
+                            account,
                         )
 
                     elif request_type == "history_new":
@@ -456,6 +460,7 @@ class AgentEngine:
                             conn,
                             request,
                             session,
+                            account,
                         )
 
                     elif request_type == "history_save":
@@ -463,6 +468,23 @@ class AgentEngine:
                             conn,
                             request,
                             session,
+                            account,
+                        )
+
+                    elif request_type == "history_delete":
+                        self._handle_history_delete(
+                            conn,
+                            request,
+                            session,
+                            account,
+                        )
+
+                    elif request_type == "history_export":
+                        self._handle_history_export(
+                            conn,
+                            request,
+                            session,
+                            account,
                         )
 
                     elif request_type == "disconnect":
@@ -921,6 +943,25 @@ class AgentEngine:
             )
             return None
 
+        # 客户端可在未连接模型时浏览历史，并指定连接后继续的会话。
+        initial_conversation_id = request.get("conversation_id")
+
+        if isinstance(initial_conversation_id, str):
+            initial_conversation_id = initial_conversation_id.strip()
+        else:
+            initial_conversation_id = ""
+
+        if initial_conversation_id:
+            try:
+                new_session.load_conversation(
+                    initial_conversation_id
+                )
+            except Exception:
+                logger.exception(
+                    f"user_id={user_id} 连接时加载会话失败，"
+                    f"将使用新会话：{initial_conversation_id}"
+                )
+
         with self.lock:
             self.sessions[user_id] = new_session
 
@@ -1207,28 +1248,86 @@ class AgentEngine:
 
         return True
 
+    # --------------------------------------------------------
+    # 账号级历史会话（不依赖 sk-key / 模型会话）
+    # --------------------------------------------------------
+
+    def _check_account(
+        self,
+        conn: socket.socket,
+        account: dict | None,
+    ) -> bool:
+        """校验账号登录态；失败时发送 history_error。"""
+        if account is None:
+            _send_event(
+                conn,
+                {
+                    "type": "history_error",
+                    "message": "请先登录账号",
+                },
+            )
+            return False
+
+        return True
+
+    def _history_store_for(
+        self,
+        account: dict,
+    ) -> ConversationStore:
+        """按账号返回历史会话存储。"""
+        return ConversationStore(
+            HISTORY_ROOT_DIR,
+            account["history_key"],
+        )
+
+    @staticmethod
+    def _history_sender(
+        conn: socket.socket,
+        session: UserSession | None,
+    ):
+        """有模型会话时走 session.send，否则直接写连接。"""
+        if session is not None:
+            return session.send
+
+        def send(event: dict) -> bool:
+            try:
+                _send_event(conn, event)
+                return True
+            except Exception:
+                return False
+
+        return send
+
     def _handle_history_list(
         self,
         conn: socket.socket,
         request: dict,
         session: UserSession | None,
+        account: dict | None,
     ) -> None:
-        if not self._check_identity(conn, request, session):
+        if not self._check_account(conn, account):
             return
 
+        send = self._history_sender(conn, session)
+
         try:
-            conversations = session.list_history()
+            if session is not None:
+                conversations = session.list_history()
+            else:
+                store = self._history_store_for(account)
+                conversations = store.list_conversations()
         except Exception:
             logger.exception(
-                f"user_id={session.user_id} 读取历史列表失败"
+                "读取历史会话列表失败 "
+                f"account_id={account.get('account_id')}"
             )
-            session.send({
+            send({
                 "type": "history_error",
                 "message": "读取历史会话列表失败",
             })
             return
 
-        session.send({
+        send({
             "type": "history_list_result",
             "conversations": conversations,
         })
@@ -1238,9 +1337,12 @@ class AgentEngine:
         conn: socket.socket,
         request: dict,
         session: UserSession | None,
+        account: dict | None,
     ) -> None:
-        if not self._check_identity(conn, request, session):
+        if not self._check_account(conn, account):
             return
+
+        send = self._history_sender(conn, session)
 
         conversation_id = request.get("conversation_id")
 
@@ -1248,7 +1350,7 @@ class AgentEngine:
             not isinstance(conversation_id, str)
             or not conversation_id.strip()
         ):
-            session.send({
+            send({
                 "type": "history_error",
                 "message": "conversation_id 为空",
             })
@@ -1257,24 +1359,34 @@ class AgentEngine:
         conversation_id = conversation_id.strip()
 
         try:
-            payload = session.load_conversation(conversation_id)
+            if session is not None:
+                payload = session.load_conversation(
+                    conversation_id
+                )
+            else:
+                store = self._history_store_for(account)
+                payload = store.load_conversation(
+                    conversation_id
+                )
         except Exception as exc:
             logger.exception(
-                f"user_id={session.user_id} 加载会话失败："
-                f"{conversation_id}"
+                "加载会话失败 "
+                f"account_id={account.get('account_id')} "
+                f"conversation_id={conversation_id}"
             )
-            session.send({
+            send({
                 "type": "history_error",
                 "message": str(exc),
             })
             return
 
         logger.info(
-            f"user_id={session.user_id} 已加载会话 "
-            f"{conversation_id}"
+            "已加载会话 "
+            f"account_id={account.get('account_id')} "
+            f"conversation_id={conversation_id}"
         )
 
-        session.send({
+        send({
             "type": "history_loaded",
             **payload,
         })
@@ -1284,7 +1396,21 @@ class AgentEngine:
         conn: socket.socket,
         request: dict,
         session: UserSession | None,
+        account: dict | None,
     ) -> None:
+        if not self._check_account(conn, account):
+            return
+
+        if session is None:
+            _send_event(
+                conn,
+                {
+                    "type": "history_error",
+                    "message": "请先输入 sk-key 连接模型后再新建对话",
+                },
+            )
+            return
+
         if not self._check_identity(conn, request, session):
             return
 
@@ -1315,7 +1441,21 @@ class AgentEngine:
         conn: socket.socket,
         request: dict,
         session: UserSession | None,
+        account: dict | None,
     ) -> None:
+        if not self._check_account(conn, account):
+            return
+
+        if session is None:
+            _send_event(
+                conn,
+                {
+                    "type": "history_error",
+                    "message": "请先输入 sk-key 连接模型后再保存对话",
+                },
+            )
+            return
+
         if not self._check_identity(conn, request, session):
             return
 
@@ -1353,6 +1493,156 @@ class AgentEngine:
         session.send({
             "type": "history_saved",
             "conversation": session.conversation_summary(),
+        })
+
+    def _handle_history_delete(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+        account: dict | None,
+    ) -> None:
+        if not self._check_account(conn, account):
+            return
+
+        send = self._history_sender(conn, session)
+
+        conversation_id = request.get("conversation_id")
+
+        if (
+            not isinstance(conversation_id, str)
+            or not conversation_id.strip()
+        ):
+            send({
+                "type": "history_error",
+                "message": "conversation_id 为空",
+            })
+            return
+
+        conversation_id = conversation_id.strip()
+
+        is_active = (
+            session is not None
+            and session.conversation_id == conversation_id
+        )
+
+        if is_active and session.infer_lock.locked():
+            send({
+                "type": "history_error",
+                "message": "正在生成回答，暂不能删除当前对话",
+            })
+            return
+
+        store = self._history_store_for(account)
+
+        try:
+            store.delete_conversation(conversation_id)
+        except FileNotFoundError:
+            if not is_active:
+                send({
+                    "type": "history_error",
+                    "message": "会话不存在或已被删除",
+                })
+                return
+
+            logger.warning(
+                "当前会话文件不存在，已重置会话："
+                f"{conversation_id}"
+            )
+        except Exception as exc:
+            logger.exception(
+                "删除会话失败 "
+                f"account_id={account.get('account_id')} "
+                f"conversation_id={conversation_id}"
+            )
+            send({
+                "type": "history_error",
+                "message": str(exc),
+            })
+            return
+
+        new_conversation = None
+
+        if is_active:
+            # 用户选择“直接删除并重置”：文件删除成功后，放弃
+            # 内存中的当前会话，切到一个新的空会话，避免后续
+            # 回答把旧文件重新写回来。
+            try:
+                new_conversation = (
+                    session.reset_to_new_conversation()
+                )
+            except Exception:
+                logger.exception(
+                    "重置当前会话失败 "
+                    f"user_id={session.user_id}"
+                )
+                send({
+                    "type": "history_error",
+                    "message": "对话文件已删除，但会话重置失败，请重试",
+                })
+                return
+
+        event = {
+            "type": "history_deleted",
+            "conversation_id": conversation_id,
+        }
+
+        if new_conversation is not None:
+            event["new_conversation"] = new_conversation
+
+        send(event)
+
+        logger.info(
+            "已删除会话 "
+            f"account_id={account.get('account_id')} "
+            f"conversation_id={conversation_id} "
+            f"active={is_active}"
+        )
+
+    def _handle_history_export(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+        account: dict | None,
+    ) -> None:
+        if not self._check_account(conn, account):
+            return
+
+        send = self._history_sender(conn, session)
+
+        conversation_id = request.get("conversation_id")
+
+        if (
+            not isinstance(conversation_id, str)
+            or not conversation_id.strip()
+        ):
+            send({
+                "type": "history_error",
+                "message": "conversation_id 为空",
+            })
+            return
+
+        conversation_id = conversation_id.strip()
+
+        try:
+            store = self._history_store_for(account)
+            data = store.load_conversation(conversation_id)
+        except Exception as exc:
+            logger.exception(
+                "导出会话读取失败 "
+                f"account_id={account.get('account_id')} "
+                f"conversation_id={conversation_id}"
+            )
+            send({
+                "type": "history_error",
+                "message": str(exc),
+            })
+            return
+
+        send({
+            "type": "history_exported",
+            "conversation": data,
         })
 
     def _handle_disconnect(

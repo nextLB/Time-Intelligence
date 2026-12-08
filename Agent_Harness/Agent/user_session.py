@@ -377,6 +377,22 @@ class UserSession:
             "messages": [],
         }
 
+    def reset_to_new_conversation(self) -> dict:
+        """放弃当前内存会话并切换到新的空会话（不保存旧会话）。
+
+        用于“删除当前正在使用的对话”场景：旧会话文件将被删除，
+        内存上下文也必须清空，避免后续回答把旧文件重新写回来。
+        """
+        self._start_new_conversation()
+
+        return {
+            "conversation_id": self.conversation_id,
+            "title": self.conversation_title,
+            "created_at": self.conversation_created_at,
+            "updated_at": self.conversation_updated_at,
+            "messages": [],
+        }
+
     def load_conversation(self, conversation_id: str) -> dict:
         """读取目标会话，保存当前会话后切换过去。"""
         if self.history_store is None:

@@ -209,9 +209,10 @@ static QString buildStyleSheet(const ThemeColors &c)
         QToolButton#sidebarMenuButton {
             color: {{textSoft}};
             background-color: transparent;
-            border: none;
+            border: 1px solid {{border}};
             border-radius: 6px;
-            font-size: 16px;
+            padding: 2px 8px;
+            font-size: 13px;
         }
 
         QToolButton#sidebarMenuButton:hover {
@@ -452,6 +453,82 @@ static QString buildStyleSheet(const ThemeColors &c)
         QPushButton#profileCloseButton:disabled {
             color: {{textMuted}};
             background-color: {{surfaceAlt}};
+        }
+
+        /* ---------- 已保存账号 ---------- */
+
+        QComboBox#savedAccountCombo {
+            color: {{textSoft}};
+            background-color: {{inputBg}};
+            border: 1px solid {{border}};
+            border-radius: 8px;
+            padding: 4px 10px;
+            font-size: 13px;
+        }
+
+        QComboBox#savedAccountCombo:hover,
+        QComboBox#savedAccountCombo:focus {
+            border-color: {{accent}};
+        }
+
+        QComboBox#savedAccountCombo:disabled {
+            color: {{textMuted}};
+            background-color: {{surfaceAlt}};
+        }
+
+        QComboBox#savedAccountCombo::drop-down {
+            border: none;
+            width: 22px;
+        }
+
+        QComboBox#savedAccountCombo QAbstractItemView {
+            color: {{textSoft}};
+            background-color: {{surfaceBg}};
+            border: 1px solid {{border}};
+            selection-background-color: {{selectionBg}};
+            selection-color: {{text}};
+            outline: none;
+        }
+
+        QPushButton#deleteSavedAccountButton {
+            color: {{textSoft}};
+            background-color: {{surfaceAlt}};
+            border: 1px solid {{border}};
+            border-radius: 8px;
+            padding: 4px 10px;
+        }
+
+        QPushButton#deleteSavedAccountButton:hover {
+            background-color: {{borderSoft}};
+        }
+
+        QPushButton#deleteSavedAccountButton:disabled {
+            color: {{textMuted}};
+            background-color: {{surfaceAlt}};
+        }
+
+        QCheckBox#rememberPasswordCheck {
+            color: {{textMuted}};
+            background-color: transparent;
+            font-size: 12px;
+            spacing: 6px;
+        }
+
+        QCheckBox#rememberPasswordCheck::indicator {
+            width: 14px;
+            height: 14px;
+            border: 1px solid {{border}};
+            border-radius: 4px;
+            background-color: {{inputBg}};
+        }
+
+        QCheckBox#rememberPasswordCheck::indicator:hover {
+            border-color: {{accent}};
+        }
+
+        QCheckBox#rememberPasswordCheck::indicator:checked {
+            background-color: {{accent}};
+            border-color: {{accent}};
         }
 
         QLabel#authStatusLabel {

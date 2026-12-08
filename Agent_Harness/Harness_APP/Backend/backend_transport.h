@@ -91,7 +91,11 @@ private:
 // ============================================================
 
 // connect：建立模型会话。sk-key 为用户输入的 DeepSeek API Key。
-QJsonObject makeConnectRequest(const QString &skKey);
+// conversationId 非空时，表示连接后继续该历史会话。
+QJsonObject makeConnectRequest(
+    const QString &skKey,
+    const QString &conversationId = QString()
+);
 
 // chat：发送一条纯文本消息。
 QJsonObject makeChatRequest(
@@ -144,26 +148,31 @@ QJsonObject makeChangePasswordRequest(
     const QString &newPassword
 );
 
-// history_list：请求历史会话列表。
-QJsonObject makeHistoryListRequest(
-    int userId,
-    const QString &skKey
-);
+// history_list：请求历史会话列表（账号级，不依赖 sk-key）。
+QJsonObject makeHistoryListRequest();
 
-// history_load：加载指定会话。
+// history_load：加载指定会话（账号级，不依赖 sk-key）。
 QJsonObject makeHistoryLoadRequest(
-    int userId,
-    const QString &skKey,
     const QString &conversationId
 );
 
-// history_new：新建会话（后端会先保存当前会话）。
+// history_delete：删除指定会话（账号级，不依赖 sk-key）。
+QJsonObject makeHistoryDeleteRequest(
+    const QString &conversationId
+);
+
+// history_export：读取指定会话的完整数据（账号级，不依赖 sk-key）。
+QJsonObject makeHistoryExportRequest(
+    const QString &conversationId
+);
+
+// history_new：新建会话（需要模型会话，后端会先保存当前会话）。
 QJsonObject makeHistoryNewRequest(
     int userId,
     const QString &skKey
 );
 
-// history_save：手动保存当前会话。
+// history_save：手动保存当前会话（需要模型会话）。
 QJsonObject makeHistorySaveRequest(
     int userId,
     const QString &skKey

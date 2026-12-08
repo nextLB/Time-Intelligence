@@ -7,6 +7,8 @@
 class QAction;
 class QActionGroup;
 class QBoxLayout;
+class QCheckBox;
+class QComboBox;
 class QDialog;
 class QLabel;
 class QLineEdit;
@@ -52,6 +54,11 @@ struct BackendUiRefs {
     QStackedWidget *pages = nullptr;
     QWidget *authPage = nullptr;
     QWidget *chatPage = nullptr;
+
+    // 已保存账号（本地账号簿）
+    QComboBox *savedAccountCombo = nullptr;
+    QPushButton *deleteSavedAccountButton = nullptr;
+    QCheckBox *rememberPasswordCheck = nullptr;
 
     QLineEdit *loginAccountInput = nullptr;
     QLineEdit *loginPasswordInput = nullptr;

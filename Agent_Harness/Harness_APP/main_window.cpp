@@ -1,12 +1,15 @@
 
 #include "main_window.h"
 
+#include "Backend/conversation_list.h"
 #include "ui_theme.h"
 
 #include <QAbstractItemView>
 #include <QAction>
 #include <QActionGroup>
 #include <QBoxLayout>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QFrame>
 #include <QGridLayout>
@@ -146,6 +149,39 @@ MainWindow::MainWindow(QWidget *parent)
     loginLayout->setContentsMargins(2, 14, 2, 2);
     loginLayout->setSpacing(10);
 
+    // 已保存账号：下拉选择 + 删除本地记忆
+    auto *savedAccountRow = new QHBoxLayout();
+
+    savedAccountRow->setSpacing(8);
+
+    auto *savedAccountCombo = new QComboBox(loginTab);
+
+    savedAccountCombo->setObjectName("savedAccountCombo");
+    savedAccountCombo->setFixedHeight(36);
+    savedAccountCombo->setSizePolicy(
+        QSizePolicy::Expanding,
+        QSizePolicy::Fixed
+    );
+
+    auto *deleteSavedAccountButton = new QPushButton(
+        "删除",
+        loginTab
+    );
+
+    deleteSavedAccountButton->setObjectName(
+        "deleteSavedAccountButton"
+    );
+    deleteSavedAccountButton->setFixedHeight(36);
+    deleteSavedAccountButton->setMinimumWidth(56);
+    deleteSavedAccountButton->setCursor(
+        Qt::PointingHandCursor
+    );
+
+    savedAccountRow->addWidget(savedAccountCombo, 1);
+    savedAccountRow->addWidget(deleteSavedAccountButton);
+
+    loginLayout->addLayout(savedAccountRow);
+
     auto *loginAccountInput = new QLineEdit(loginTab);
 
     loginAccountInput->setObjectName("loginAccountInput");
@@ -159,6 +195,19 @@ MainWindow::MainWindow(QWidget *parent)
     loginPasswordInput->setEchoMode(QLineEdit::Password);
     loginPasswordInput->setFixedHeight(36);
 
+    auto *rememberPasswordCheck = new QCheckBox(
+        "记住密码",
+        loginTab
+    );
+
+    rememberPasswordCheck->setObjectName(
+        "rememberPasswordCheck"
+    );
+    rememberPasswordCheck->setCursor(
+        Qt::PointingHandCursor
+    );
+    rememberPasswordCheck->setChecked(true);
+
     auto *loginButton = new QPushButton("登录", loginTab);
 
     loginButton->setObjectName("loginButton");
@@ -167,6 +216,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     loginLayout->addWidget(loginAccountInput);
     loginLayout->addWidget(loginPasswordInput);
+    loginLayout->addWidget(rememberPasswordCheck);
     loginLayout->addWidget(loginButton);
     loginLayout->addStretch(1);
 
@@ -296,8 +346,8 @@ MainWindow::MainWindow(QWidget *parent)
     auto *phoneMenuButton = new QToolButton(chatTopBar);
 
     phoneMenuButton->setObjectName("phoneMenuButton");
-    phoneMenuButton->setText("☰");
-    phoneMenuButton->setFixedSize(32, 30);
+    phoneMenuButton->setText("菜单");
+    phoneMenuButton->setFixedSize(56, 30);
     phoneMenuButton->setCursor(Qt::PointingHandCursor);
     phoneMenuButton->setToolTip("菜单");
 
@@ -376,8 +426,8 @@ MainWindow::MainWindow(QWidget *parent)
     auto *menuButton = new QToolButton(brandRow);
 
     menuButton->setObjectName("sidebarMenuButton");
-    menuButton->setText("☰");
-    menuButton->setFixedSize(32, 32);
+    menuButton->setText("☰ 菜单");
+    menuButton->setFixedSize(76, 32);
     menuButton->setCursor(Qt::PointingHandCursor);
     menuButton->setToolTip("菜单");
 
@@ -444,7 +494,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     sidebarLayout->addWidget(currentConversationLabel);
 
-    auto *conversationList = new QListWidget(sidebar);
+    auto *conversationList = new ConversationListWidget(sidebar);
 
     conversationList->setObjectName("conversationList");
     conversationList->setSelectionMode(
@@ -802,6 +852,10 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui.pages = pages;
     m_ui.authPage = authPage;
     m_ui.chatPage = chatPage;
+
+    m_ui.savedAccountCombo = savedAccountCombo;
+    m_ui.deleteSavedAccountButton = deleteSavedAccountButton;
+    m_ui.rememberPasswordCheck = rememberPasswordCheck;
 
     m_ui.loginAccountInput = loginAccountInput;
     m_ui.loginPasswordInput = loginPasswordInput;

@@ -129,6 +129,24 @@ class ConversationStore:
             ],
         }
 
+    def delete_conversation(self, conversation_id: str) -> None:
+        """删除指定会话文件；文件不存在时抛出 FileNotFoundError。"""
+        path = self._conversation_path(conversation_id)
+        tmp_path = path.with_name(path.name + ".tmp")
+
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+        if not path.exists():
+            raise FileNotFoundError(
+                f"会话不存在：{conversation_id}"
+            )
+
+        path.unlink()
+
     def save_conversation(
         self,
         conversation_id: str,

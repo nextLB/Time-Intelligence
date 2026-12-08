@@ -2,13 +2,17 @@
 
 #include "backend_event_handler.h"
 #include "backend_renderer.h"
+#include "conversation_list.h"
+#include "history_exporter.h"
 
 #include <QAbstractScrollArea>
 #include <QAbstractSocket>
 #include <QAction>
 #include <QApplication>
 #include <QBuffer>
+#include <QCheckBox>
 #include <QClipboard>
+#include <QComboBox>
 #include <QDialog>
 #include <QDir>
 #include <QDragEnterEvent>
@@ -38,6 +42,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QStringList>
 #include <QTextEdit>
 #include <QUrl>
@@ -617,6 +622,25 @@ void BackendController::bindUi(const BackendUiRefs &refs)
         [this]() { onSendCodeClicked(); }
     );
 
+    // 已保存账号：选择后填充表单，删除按钮清除本地记忆。
+    if (refs.savedAccountCombo) {
+        QObject::connect(
+            refs.savedAccountCombo,
+            QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this,
+            [this](int index) { onSavedAccountSelected(index); }
+        );
+    }
+
+    if (refs.deleteSavedAccountButton) {
+        QObject::connect(
+            refs.deleteSavedAccountButton,
+            &QPushButton::clicked,
+            this,
+            [this]() { onDeleteSavedAccountClicked(); }
+        );
+    }
+
     QObject::connect(
         refs.profileButton,
         &QPushButton::clicked,
@@ -682,6 +706,37 @@ void BackendController::bindUi(const BackendUiRefs &refs)
         }
     );
 
+    // 历史条目右侧“...”菜单：删除 / 导出。
+    if (auto *conversationList =
+            qobject_cast<ConversationListWidget *>(
+                refs.conversationList
+            )) {
+
+        QObject::connect(
+            conversationList,
+            &ConversationListWidget::deleteRequested,
+            this,
+            [this](const QString &conversationId) {
+                onDeleteConversationRequested(conversationId);
+            }
+        );
+
+        QObject::connect(
+            conversationList,
+            &ConversationListWidget::exportRequested,
+            this,
+            [this](
+                const QString &conversationId,
+                const QString &format
+            ) {
+                onExportConversationRequested(
+                    conversationId,
+                    format
+                );
+            }
+        );
+    }
+
     // “+”按钮挂一个只有“传图”的菜单。
     if (refs.attachButton) {
         auto *menu = new QMenu(refs.attachButton);
@@ -736,6 +791,10 @@ void BackendController::bindUi(const BackendUiRefs &refs)
             [this]() { applyAppTheme(AppTheme::Day); }
         );
     }
+
+    // 读取本地账号簿，选中上次使用的账号并填充登录表单。
+    refreshSavedAccounts();
+    applySavedAccountToLoginForm(selectedSavedAccountId());
 }
 
 
@@ -970,9 +1029,46 @@ void BackendController::onConnectClicked()
         return;
     }
 
-    // 重置模型连接状态，但保留账号登录态
-    setBackendUiDisconnected(m_ui, m_state);
-    m_ui.chatView->clear();
+    // 历史列表/加载尚未完成时不允许连接，避免界面会话和
+    // 模型会话指向不同的对话。
+    if (m_state.historyBusy) {
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "正在加载历史对话，请稍候再连接",
+            themeColors(currentTheme()).textMuted
+        );
+        return;
+    }
+
+    // 未连接时浏览过的历史对话：连接后继续它。
+    // 只续接列表中真实存在的会话；新建但尚未落盘的空对话
+    // 不传 conversation_id，让引擎创建新会话。
+    QString continueConversationId = m_state.currentConversationId;
+
+    if (!continueConversationId.isEmpty() &&
+        !findConversationItem(
+            m_ui.conversationList,
+            continueConversationId
+        )) {
+
+        continueConversationId.clear();
+    }
+
+    m_connectConversationId = continueConversationId;
+
+    // 重置模型连接状态，但保留历史列表和当前查看的对话。
+    setBackendUiDisconnected(m_ui, m_state, true);
+
+    // 连接过程中暂时锁住历史操作，避免界面会话与模型会话错位。
+    m_state.historyBusy = true;
+    setHistoryControlsEnabled(m_ui, m_state);
+
+    if (continueConversationId.isEmpty()) {
+        m_ui.chatView->clear();
+        m_state.displayMessages = QJsonArray();
+    }
+
     m_ui.currentConversationLabel->setText("当前：连接中");
 
     m_state.skKey = skKey;
@@ -983,7 +1079,9 @@ void BackendController::onConnectClicked()
     m_ui.sendButton->setEnabled(false);
     m_ui.userIdLabel->setText("连接中");
 
-    sendRequest(makeConnectRequest(skKey));
+    sendRequest(
+        makeConnectRequest(skKey, continueConversationId)
+    );
 
     fprintf(stdout, "[Harness] Connecting model session...\n");
 
@@ -1010,6 +1108,14 @@ void BackendController::onLoginClicked()
         setAuthStatus(m_ui, "请输入邮箱/用户名和密码");
         return;
     }
+
+    // 暂存本次凭据；只有服务端返回 logged_in 后才写入本地账号簿。
+    m_pendingCredential.identifier = account;
+    m_pendingCredential.password = password;
+    m_pendingCredential.rememberPassword =
+        !m_ui.rememberPasswordCheck
+        || m_ui.rememberPasswordCheck->isChecked();
+    m_pendingCredential.valid = true;
 
     sendAuthRequest(makeLoginRequest(account, password));
 }
@@ -1039,6 +1145,14 @@ void BackendController::onRegisterClicked()
         );
         return;
     }
+
+    // 注册成功即自动登录；按“记住密码”复选框状态保存凭据。
+    m_pendingCredential.identifier = email;
+    m_pendingCredential.password = password;
+    m_pendingCredential.rememberPassword =
+        !m_ui.rememberPasswordCheck
+        || m_ui.rememberPasswordCheck->isChecked();
+    m_pendingCredential.valid = true;
 
     sendAuthRequest(
         makeRegisterRequest(email, code, username, password)
@@ -1204,6 +1318,10 @@ void BackendController::onChangePasswordClicked()
         return;
     }
 
+    // 密码修改成功后，如果本地账号簿保存过密码，同步新密文。
+    m_pendingNewPassword = newPassword;
+    m_hasPendingNewPassword = true;
+
     m_state.accountBusy = true;
     setAccountControlsEnabled(m_ui, m_state);
 
@@ -1339,10 +1457,17 @@ void BackendController::onDisconnectClicked()
 
 bool BackendController::canStartHistoryRequest() const
 {
-    return m_state.connected &&
+    // 历史浏览只依赖账号登录，不依赖 sk-key / 模型会话。
+    return m_state.loggedIn &&
            m_transport.isConnected() &&
            !m_state.assistantActive &&
            !m_state.historyBusy;
+}
+
+
+bool BackendController::canStartSessionHistoryRequest() const
+{
+    return canStartHistoryRequest() && m_state.connected;
 }
 
 
@@ -1366,6 +1491,32 @@ void BackendController::onNewConversationClicked()
         return;
     }
 
+    if (!m_state.connected) {
+        // 未连接模型：本地新建空对话，连接后再由引擎创建。
+        m_state.currentConversationId.clear();
+        m_state.currentConversationTitle = "新对话";
+        m_state.displayMessages = QJsonArray();
+
+        if (m_ui.chatView) {
+            m_ui.chatView->clear();
+        }
+
+        if (m_ui.conversationList) {
+            m_ui.conversationList->clearSelection();
+            m_ui.conversationList->setCurrentItem(nullptr);
+        }
+
+        setCurrentConversationLabel(m_ui, m_state);
+
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "已新建对话；输入 sk-key 连接后可开始聊天",
+            themeColors(currentTheme()).textMuted
+        );
+        return;
+    }
+
     beginHistoryRequest(
         makeHistoryNewRequest(m_state.userId, m_state.skKey)
     );
@@ -1378,15 +1529,13 @@ void BackendController::onRefreshHistoryClicked()
         return;
     }
 
-    beginHistoryRequest(
-        makeHistoryListRequest(m_state.userId, m_state.skKey)
-    );
+    beginHistoryRequest(makeHistoryListRequest());
 }
 
 
 void BackendController::onSaveConversationClicked()
 {
-    if (!canStartHistoryRequest()) {
+    if (!canStartSessionHistoryRequest()) {
         return;
     }
 
@@ -1414,11 +1563,261 @@ void BackendController::onConversationSelected(
     }
 
     beginHistoryRequest(
-        makeHistoryLoadRequest(
-            m_state.userId,
-            m_state.skKey,
-            conversationId
-        )
+        makeHistoryLoadRequest(conversationId)
+    );
+}
+
+
+void BackendController::onDeleteConversationRequested(
+    const QString &conversationId
+)
+{
+    if (conversationId.isEmpty() ||
+        !canStartHistoryRequest()) {
+
+        return;
+    }
+
+    QString title = conversationId;
+    QListWidgetItem *item = findConversationItem(
+        m_ui.conversationList,
+        conversationId
+    );
+
+    if (item) {
+        title = item->text();
+    }
+
+    const auto answer = QMessageBox::question(
+        m_ui.chatView,
+        "删除对话",
+        QString(
+            "确定删除对话「%1」吗？\n\n"
+            "该对话的完整数据会从服务器删除，且无法恢复。"
+        ).arg(title)
+    );
+
+    if (answer != QMessageBox::Yes) {
+        return;
+    }
+
+    beginHistoryRequest(
+        makeHistoryDeleteRequest(conversationId)
+    );
+}
+
+
+void BackendController::onExportConversationRequested(
+    const QString &conversationId,
+    const QString &format
+)
+{
+    if (conversationId.isEmpty() ||
+        !canStartHistoryRequest()) {
+
+        return;
+    }
+
+    HistoryExportFormat exportFormat =
+        HistoryExportFormat::Markdown;
+
+    if (format == "md") {
+        exportFormat = HistoryExportFormat::Markdown;
+    } else if (format == "json") {
+        exportFormat = HistoryExportFormat::Json;
+    } else {
+        return;
+    }
+
+    QString title = conversationId;
+    QListWidgetItem *item = findConversationItem(
+        m_ui.conversationList,
+        conversationId
+    );
+
+    if (item) {
+        title = item->text();
+    }
+
+    const QString extension =
+        exportFormat == HistoryExportFormat::Json
+            ? QStringLiteral("json")
+            : QStringLiteral("md");
+
+    const QString filter =
+        exportFormat == HistoryExportFormat::Json
+            ? QStringLiteral("JSON 文件 (*.json)")
+            : QStringLiteral("Markdown 文件 (*.md)");
+
+    const QString safeName = sanitizeHistoryFileName(title);
+    const QString suffix = QStringLiteral(".") + extension;
+
+    const QString defaultPath = QDir::homePath()
+        + QStringLiteral("/") + safeName + suffix;
+
+    const QString filePath = QFileDialog::getSaveFileName(
+        m_ui.chatView,
+        "导出对话",
+        defaultPath,
+        filter
+    );
+
+    if (filePath.isEmpty()) {
+        return;
+    }
+
+    QString path = filePath;
+
+    if (!path.endsWith(suffix, Qt::CaseInsensitive)) {
+        path += suffix;
+    }
+
+    m_pendingExport.conversationId = conversationId;
+    m_pendingExport.format = format;
+    m_pendingExport.filePath = path;
+    m_pendingExport.valid = true;
+
+    beginHistoryRequest(
+        makeHistoryExportRequest(conversationId)
+    );
+}
+
+
+void BackendController::onHistoryExported(
+    const QJsonObject &event
+)
+{
+    if (!m_pendingExport.valid) {
+        m_state.historyBusy = false;
+        setHistoryControlsEnabled(m_ui, m_state);
+
+        if (m_state.connected && !m_state.assistantActive
+            && m_ui.sendButton) {
+            m_ui.sendButton->setEnabled(true);
+        }
+        return;
+    }
+
+    const PendingExport pending = m_pendingExport;
+
+    m_pendingExport = PendingExport();
+
+    m_state.historyBusy = false;
+    setHistoryControlsEnabled(m_ui, m_state);
+
+    if (m_state.connected && !m_state.assistantActive
+        && m_ui.sendButton) {
+        m_ui.sendButton->setEnabled(true);
+    }
+
+    const QJsonObject conversation =
+        event.value("conversation").toObject();
+
+    if (conversation.isEmpty()) {
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "导出失败：服务端未返回会话内容",
+            themeColors(currentTheme()).error
+        );
+        return;
+    }
+
+    const QString exportedId =
+        conversation.value("conversation_id").toString();
+
+    if (!exportedId.isEmpty() &&
+        exportedId != pending.conversationId) {
+
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "导出失败：服务端返回的会话不匹配",
+            themeColors(currentTheme()).error
+        );
+        return;
+    }
+
+    HistoryExportFormat exportFormat =
+        HistoryExportFormat::Markdown;
+
+    if (pending.format == "json") {
+        exportFormat = HistoryExportFormat::Json;
+    }
+
+    QString error;
+
+    if (!exportHistoryConversation(
+            conversation,
+            exportFormat,
+            pending.filePath,
+            &error
+        )) {
+
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "导出失败：" + error,
+            themeColors(currentTheme()).error
+        );
+        return;
+    }
+
+    appendChatNotice(
+        m_ui,
+        m_state,
+        "对话已导出：" + pending.filePath,
+        themeColors(currentTheme()).accentHover
+    );
+}
+
+
+void BackendController::requestHistoryAfterLogin()
+{
+    if (!m_state.loggedIn || !m_transport.isConnected()) {
+        return;
+    }
+
+    m_autoLoadLatestHistory = true;
+
+    beginHistoryRequest(makeHistoryListRequest());
+}
+
+
+void BackendController::maybeAutoLoadLatestConversation(
+    const QJsonObject &event
+)
+{
+    if (!m_autoLoadLatestHistory) {
+        return;
+    }
+
+    m_autoLoadLatestHistory = false;
+
+    if (m_state.connected) {
+        return;
+    }
+
+    const QJsonArray conversations =
+        event.value("conversations").toArray();
+
+    if (conversations.isEmpty()) {
+        return;
+    }
+
+    const QString conversationId = conversations
+        .first()
+        .toObject()
+        .value("conversation_id")
+        .toString();
+
+    if (conversationId.isEmpty()) {
+        return;
+    }
+
+    // 登录后自动打开最近更新的一条历史对话。
+    beginHistoryRequest(
+        makeHistoryLoadRequest(conversationId)
     );
 }
 
@@ -1457,26 +1856,113 @@ void BackendController::onJsonLineReceived(
     const QJsonDocument doc =
         QJsonDocument::fromJson(line, &parseError);
 
-    // tool_call_request 需要 Controller 立即处理，
-    // 其余事件统一交给事件处理器。
-    if (parseError.error == QJsonParseError::NoError &&
-        doc.isObject()) {
+    if (parseError.error != QJsonParseError::NoError ||
+        !doc.isObject()) {
 
-        const QJsonObject obj = doc.object();
+        handleBackendEvent(line, m_ui, m_state);
+        return;
+    }
 
-        if (obj.value("type").toString() == "tool_call_request") {
-            onToolCallRequest(obj);
-            return;
-        }
+    const QJsonObject event = doc.object();
+    const QString eventType =
+        event.value("type").toString();
+
+    // tool_call_request / history_exported 需要 Controller
+    // 立即处理，其余事件统一交给事件处理器。
+    if (eventType == "tool_call_request") {
+        onToolCallRequest(event);
+        return;
+    }
+
+    if (eventType == "history_exported") {
+        onHistoryExported(event);
+        return;
     }
 
     handleBackendEvent(line, m_ui, m_state);
+
+    // 事件处理完、BackendState 已更新后，再同步本地账号簿。
+    if (eventType == "logged_in" ||
+        eventType == "registered") {
+
+        rememberCredentialAfterAuth(m_state.accountId);
+        requestHistoryAfterLogin();
+
+    } else if (eventType == "auth_error" ||
+               eventType == "profile_error") {
+
+        // 登录/注册/改密失败：丢弃待保存凭据，不覆盖旧记录。
+        m_pendingCredential = PendingCredential();
+        m_pendingNewPassword.clear();
+        m_hasPendingNewPassword = false;
+
+    } else if (eventType == "profile_updated") {
+        syncSavedAccountAfterProfileChange();
+
+    } else if (eventType == "password_changed") {
+        syncSavedAccountAfterPasswordChange();
+
+    } else if (eventType == "connected") {
+        // 客户端请求继续某条历史对话，但服务端回落到新会话时，
+        // 清空旧的历史渲染，避免界面和模型会话不一致。
+        const QString serverConversationId =
+            event.value("conversation_id").toString();
+
+        if (!m_connectConversationId.isEmpty() &&
+            serverConversationId != m_connectConversationId) {
+
+            if (m_ui.chatView) {
+                m_ui.chatView->clear();
+            }
+
+            m_state.displayMessages = QJsonArray();
+
+            appendChatNotice(
+                m_ui,
+                m_state,
+                "原对话不存在，已开始新对话",
+                themeColors(currentTheme()).textMuted
+            );
+        }
+
+        m_connectConversationId.clear();
+
+    } else if (eventType == "connect_failed" ||
+               eventType == "disconnected") {
+
+        m_connectConversationId.clear();
+
+    } else if (eventType == "history_list_result") {
+        maybeAutoLoadLatestConversation(event);
+
+    } else if (eventType == "history_error") {
+        // 历史请求失败：取消待执行的导出并恢复控件。
+        m_pendingExport = PendingExport();
+        m_autoLoadLatestHistory = false;
+
+    } else if (eventType == "logged_out") {
+        // 退出登录后保留账号记录，并回填上次使用的账号。
+        m_pendingExport = PendingExport();
+        m_autoLoadLatestHistory = false;
+        m_connectConversationId.clear();
+
+        refreshSavedAccounts();
+        applySavedAccountToLoginForm(
+            m_savedAccounts.lastUsedAccountId()
+        );
+    }
 }
 
 
 void BackendController::onTransportDisconnected()
 {
     m_pendingAuthRequest = QJsonObject();
+    m_pendingCredential = PendingCredential();
+    m_pendingNewPassword.clear();
+    m_hasPendingNewPassword = false;
+    m_pendingExport = PendingExport();
+    m_autoLoadLatestHistory = false;
+    m_connectConversationId.clear();
     m_state.authBusy = false;
 
     m_images.clear();
@@ -1499,6 +1985,12 @@ void BackendController::onTransportDisconnected()
             : "与服务器的连接已断开"
     );
 
+    // setBackendUiUnauthenticated 会清空密码框，这里重新回填。
+    refreshSavedAccounts();
+    applySavedAccountToLoginForm(
+        m_savedAccounts.lastUsedAccountId()
+    );
+
     fprintf(stdout, "[Harness] Backend disconnected\n");
 
     fflush(stdout);
@@ -1508,6 +2000,12 @@ void BackendController::onTransportDisconnected()
 void BackendController::onTransportError(const QString &message)
 {
     m_pendingAuthRequest = QJsonObject();
+    m_pendingCredential = PendingCredential();
+    m_pendingNewPassword.clear();
+    m_hasPendingNewPassword = false;
+    m_pendingExport = PendingExport();
+    m_autoLoadLatestHistory = false;
+    m_connectConversationId.clear();
     m_state.authBusy = false;
     m_socketFailureNotified = true;
 
@@ -1518,6 +2016,12 @@ void BackendController::onTransportError(const QString &message)
     setAuthStatus(
         m_ui,
         QString("连接错误：%1").arg(message)
+    );
+
+    // setBackendUiUnauthenticated 会清空密码框，这里重新回填。
+    refreshSavedAccounts();
+    applySavedAccountToLoginForm(
+        m_savedAccounts.lastUsedAccountId()
     );
 
     fprintf(
@@ -1661,4 +2165,345 @@ void BackendController::onLocalToolFinished(
             result
         )
     );
+}
+
+
+// ============================================================
+//  十四、本地账号记忆
+//
+// 账号信息与密码密文全部保存在客户端本地，不参与任何
+// 请求/响应；协议与后端引擎完全不变。
+// ============================================================
+
+int BackendController::selectedSavedAccountId() const
+{
+    if (!m_ui.savedAccountCombo) {
+        return 0;
+    }
+
+    return m_ui.savedAccountCombo->currentData().toInt();
+}
+
+
+void BackendController::refreshSavedAccounts()
+{
+    if (!m_ui.savedAccountCombo) {
+        return;
+    }
+
+    const int previous = selectedSavedAccountId();
+    const int lastUsed = m_savedAccounts.lastUsedAccountId();
+    const QList<SavedAccount> accounts = m_savedAccounts.load();
+
+    {
+        // 重建列表期间屏蔽信号，避免逐项触发填充。
+        const QSignalBlocker blocker(m_ui.savedAccountCombo);
+
+        m_ui.savedAccountCombo->clear();
+        m_ui.savedAccountCombo->addItem(
+            "选择已保存账号",
+            0
+        );
+
+        for (const SavedAccount &account : accounts) {
+            QString label = account.username.trimmed();
+
+            if (label.isEmpty()) {
+                label = account.email.trimmed();
+            } else if (!account.email.trimmed().isEmpty()) {
+                label += QString(" (%1)")
+                    .arg(account.email.trimmed());
+            }
+
+            if (label.isEmpty()) {
+                label = QString("账号 %1").arg(account.accountId);
+            }
+
+            m_ui.savedAccountCombo->addItem(
+                label,
+                account.accountId
+            );
+        }
+
+        const auto indexOfAccount = [this](int accountId) {
+            if (accountId <= 0) {
+                return 0;
+            }
+
+            for (
+                int i = 1;
+                i < m_ui.savedAccountCombo->count();
+                ++i
+            ) {
+                if (
+                    m_ui.savedAccountCombo
+                        ->itemData(i)
+                        .toInt() == accountId
+                ) {
+                    return i;
+                }
+            }
+
+            return 0;
+        };
+
+        int targetIndex = indexOfAccount(previous);
+
+        if (targetIndex == 0) {
+            targetIndex = indexOfAccount(lastUsed);
+        }
+
+        m_ui.savedAccountCombo->setCurrentIndex(targetIndex);
+    }
+
+    if (m_ui.deleteSavedAccountButton) {
+        m_ui.deleteSavedAccountButton->setEnabled(
+            selectedSavedAccountId() > 0
+            && !m_state.authBusy
+            && !m_state.loggedIn
+        );
+    }
+}
+
+
+void BackendController::applySavedAccountToLoginForm(
+    int accountId
+)
+{
+    if (!m_ui.savedAccountCombo || accountId <= 0) {
+        return;
+    }
+
+    int index = 0;
+
+    for (
+        int i = 1;
+        i < m_ui.savedAccountCombo->count();
+        ++i
+    ) {
+        if (
+            m_ui.savedAccountCombo
+                ->itemData(i)
+                .toInt() == accountId
+        ) {
+            index = i;
+            break;
+        }
+    }
+
+    if (index <= 0) {
+        return;
+    }
+
+    {
+        const QSignalBlocker blocker(m_ui.savedAccountCombo);
+        m_ui.savedAccountCombo->setCurrentIndex(index);
+    }
+
+    onSavedAccountSelected(index);
+}
+
+
+void BackendController::onSavedAccountSelected(int index)
+{
+    Q_UNUSED(index);
+
+    if (!m_ui.savedAccountCombo) {
+        return;
+    }
+
+    const int accountId = selectedSavedAccountId();
+
+    if (m_ui.deleteSavedAccountButton) {
+        m_ui.deleteSavedAccountButton->setEnabled(
+            accountId > 0
+            && !m_state.authBusy
+            && !m_state.loggedIn
+        );
+    }
+
+    if (accountId <= 0 || m_state.loggedIn || m_state.authBusy) {
+        return;
+    }
+
+    const SavedAccount account =
+        m_savedAccounts.find(accountId);
+
+    if (account.accountId <= 0) {
+        return;
+    }
+
+    QString identifier = account.loginIdentifier.trimmed();
+
+    if (identifier.isEmpty()) {
+        identifier = account.email.trimmed().isEmpty()
+            ? account.username.trimmed()
+            : account.email.trimmed();
+    }
+
+    if (m_ui.loginAccountInput) {
+        m_ui.loginAccountInput->setText(identifier);
+        m_ui.loginAccountInput->setCursorPosition(
+            identifier.size()
+        );
+    }
+
+    bool passwordOk = false;
+    const QString password = account.hasPassword
+        ? m_savedAccounts.passwordFor(accountId, &passwordOk)
+        : QString();
+
+    if (m_ui.loginPasswordInput) {
+        m_ui.loginPasswordInput->setText(password);
+    }
+
+    if (account.hasPassword && m_ui.rememberPasswordCheck) {
+        m_ui.rememberPasswordCheck->setChecked(true);
+    }
+
+    if (account.hasPassword && !passwordOk) {
+        setAuthStatus(
+            m_ui,
+            "已保存的密码无法解密，请重新输入密码"
+        );
+    }
+
+    if (m_ui.loginPasswordInput && password.isEmpty()) {
+        m_ui.loginPasswordInput->setFocus();
+    } else if (m_ui.loginButton) {
+        m_ui.loginButton->setFocus();
+    }
+}
+
+
+void BackendController::onDeleteSavedAccountClicked()
+{
+    const int accountId = selectedSavedAccountId();
+
+    if (accountId <= 0 || m_state.loggedIn || m_state.authBusy) {
+        return;
+    }
+
+    const SavedAccount account =
+        m_savedAccounts.find(accountId);
+
+    QString label = account.username.trimmed();
+
+    if (label.isEmpty()) {
+        label = account.email.trimmed();
+    }
+
+    if (label.isEmpty()) {
+        label = QString("账号 %1").arg(accountId);
+    }
+
+    const auto answer = QMessageBox::question(
+        m_ui.authPage,
+        "删除已保存账号",
+        QString(
+            "确定删除账号「%1」的本地记忆吗？\n\n"
+            "保存的密码也会一并清除。"
+        ).arg(label)
+    );
+
+    if (answer != QMessageBox::Yes) {
+        return;
+    }
+
+    m_savedAccounts.remove(accountId);
+    refreshSavedAccounts();
+
+    const int currentId = selectedSavedAccountId();
+
+    if (currentId > 0) {
+        // 删除的是较早的账号时，刷新逻辑会回退到上次使用的账号。
+        applySavedAccountToLoginForm(currentId);
+    } else {
+        if (m_ui.loginAccountInput) {
+            m_ui.loginAccountInput->clear();
+        }
+
+        if (m_ui.loginPasswordInput) {
+            m_ui.loginPasswordInput->clear();
+        }
+
+        if (m_ui.rememberPasswordCheck) {
+            m_ui.rememberPasswordCheck->setChecked(true);
+        }
+    }
+
+    setAuthStatus(m_ui, "已删除本地账号记忆");
+}
+
+
+void BackendController::rememberCredentialAfterAuth(int accountId)
+{
+    if (accountId <= 0) {
+        m_pendingCredential = PendingCredential();
+        return;
+    }
+
+    const bool hadPending = m_pendingCredential.valid;
+
+    QString identifier =
+        m_pendingCredential.identifier.trimmed();
+    const QString password = m_pendingCredential.password;
+
+    if (identifier.isEmpty()) {
+        identifier = m_state.accountEmail.trimmed().isEmpty()
+            ? m_state.accountUsername.trimmed()
+            : m_state.accountEmail.trimmed();
+    }
+
+    // 没有待保存凭据时（理论上不会发生），保留已有密码。
+    const bool remember = hadPending
+        ? m_pendingCredential.rememberPassword
+        : true;
+
+    m_savedAccounts.upsertFromLogin(
+        accountId,
+        m_state.accountUsername,
+        m_state.accountEmail,
+        identifier,
+        password,
+        remember
+    );
+
+    m_pendingCredential = PendingCredential();
+    refreshSavedAccounts();
+}
+
+
+void BackendController::syncSavedAccountAfterProfileChange()
+{
+    if (m_state.accountId <= 0) {
+        return;
+    }
+
+    m_savedAccounts.updateIdentity(
+        m_state.accountId,
+        m_state.accountUsername,
+        m_state.accountEmail
+    );
+
+    refreshSavedAccounts();
+}
+
+
+void BackendController::syncSavedAccountAfterPasswordChange()
+{
+    if (m_hasPendingNewPassword
+        && !m_pendingNewPassword.isEmpty()
+        && m_state.accountId > 0) {
+
+        m_savedAccounts.updatePassword(
+            m_state.accountId,
+            m_pendingNewPassword
+        );
+    }
+
+    m_pendingNewPassword.clear();
+    m_hasPendingNewPassword = false;
+
+    refreshSavedAccounts();
 }

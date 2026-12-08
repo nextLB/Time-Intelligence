@@ -21,12 +21,19 @@
 // 字段名必须与 Agent/engine.py 中 request.get(...) 一致。
 // ============================================================
 
-QJsonObject makeConnectRequest(const QString &skKey)
+QJsonObject makeConnectRequest(
+    const QString &skKey,
+    const QString &conversationId
+)
 {
     QJsonObject request;
 
     request.insert("type", "connect");
     request.insert("sk-key", skKey);
+
+    if (!conversationId.isEmpty()) {
+        request.insert("conversation_id", conversationId);
+    }
 
     return request;
 }
@@ -164,32 +171,51 @@ QJsonObject makeChangePasswordRequest(
 }
 
 
-QJsonObject makeHistoryListRequest(
-    int userId,
-    const QString &skKey
-)
+QJsonObject makeHistoryListRequest()
 {
     QJsonObject request;
 
+    // 账号级历史请求：账号已在 TCP 连接上登录，
+    // 不需要 user_id / sk-key，也不依赖模型会话。
     request.insert("type", "history_list");
-    request.insert("user_id", userId);
-    request.insert("sk-key", skKey);
 
     return request;
 }
 
 
 QJsonObject makeHistoryLoadRequest(
-    int userId,
-    const QString &skKey,
     const QString &conversationId
 )
 {
     QJsonObject request;
 
     request.insert("type", "history_load");
-    request.insert("user_id", userId);
-    request.insert("sk-key", skKey);
+    request.insert("conversation_id", conversationId);
+
+    return request;
+}
+
+
+QJsonObject makeHistoryDeleteRequest(
+    const QString &conversationId
+)
+{
+    QJsonObject request;
+
+    request.insert("type", "history_delete");
+    request.insert("conversation_id", conversationId);
+
+    return request;
+}
+
+
+QJsonObject makeHistoryExportRequest(
+    const QString &conversationId
+)
+{
+    QJsonObject request;
+
+    request.insert("type", "history_export");
     request.insert("conversation_id", conversationId);
 
     return request;

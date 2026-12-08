@@ -122,7 +122,7 @@ void setAuthControlsEnabled(
     const BackendState &state
 );
 
-// 根据 connected / assistantActive / historyBusy 启停历史控件。
+// 历史浏览依赖 loggedIn；新建/保存在模型连接后额外可用。
 void setHistoryControlsEnabled(
     const BackendUiRefs &ui,
     const BackendState &state
@@ -135,9 +135,12 @@ void setAccountControlsEnabled(
 );
 
 // 复位为“已登录但未连接模型”的界面状态。
+// keepHistory=true 时保留历史列表与当前查看的对话；
+// 退出登录或切换账号时必须使用 false。
 void setBackendUiDisconnected(
     const BackendUiRefs &ui,
-    BackendState &state
+    BackendState &state,
+    bool keepHistory = false
 );
 
 // 复位为“未登录”的界面状态（断线/退出登录时使用）。

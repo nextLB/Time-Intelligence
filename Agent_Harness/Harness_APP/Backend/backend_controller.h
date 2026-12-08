@@ -28,6 +28,7 @@
 #include "backend_transport.h"
 #include "local_tools.h"
 #include "main_window.h"
+#include "saved_accounts.h"
 #include "ui_theme.h"
 
 class QEvent;
@@ -153,13 +154,51 @@ private:
 
     // 历史请求前置检查与统一发送。
     bool canStartHistoryRequest() const;
+    bool canStartSessionHistoryRequest() const;
     void beginHistoryRequest(const QJsonObject &request);
+
+    // 登录成功后主动拉取历史列表，并自动打开最近一条。
+    void requestHistoryAfterLogin();
+    void maybeAutoLoadLatestConversation(const QJsonObject &event);
+
+    // 删除 / 导出单条历史会话。
+    void onDeleteConversationRequested(
+        const QString &conversationId
+    );
+    void onExportConversationRequested(
+        const QString &conversationId,
+        const QString &format
+    );
+    void onHistoryExported(const QJsonObject &event);
 
     // ---------------- 图片附件 ----------------
     void onPickImages();
 
     // ---------------- sk-key 文件加载 ----------------
     void onLoadKeyClicked();
+
+    // ---------------- 本地账号记忆 ----------------
+    // 重建“已保存账号”下拉框。
+    void refreshSavedAccounts();
+
+    // 选中某个已保存账号，并填充登录表单。
+    void applySavedAccountToLoginForm(int accountId);
+
+    // 下拉框选择变化：填充账号/密码。
+    void onSavedAccountSelected(int index);
+
+    // 删除当前选中的本地账号记忆。
+    void onDeleteSavedAccountClicked();
+
+    // 登录/注册成功后保存账号与密码。
+    void rememberCredentialAfterAuth(int accountId);
+
+    // 修改用户名 / 密码成功后同步本地账号簿。
+    void syncSavedAccountAfterProfileChange();
+    void syncSavedAccountAfterPasswordChange();
+
+    // 当前下拉框选中的账号 ID；未选中时返回 0。
+    int selectedSavedAccountId() const;
 
     // ---------------- 传输层回调 ----------------
     void onTransportConnected();
@@ -188,10 +227,43 @@ private:
     BackendState m_state;                   // 客户端运行状态
     BackendImageAttachments m_images;       // 图片附件管理
 
+    // 登录 / 注册请求发出前暂存的凭据。
+    // 只有服务端确认成功后，才写入本地账号簿。
+    struct PendingCredential
+    {
+        QString identifier;
+        QString password;
+        bool rememberPassword = false;
+        bool valid = false;
+    };
+
     bool m_socketFailureNotified = false;   // 避免 error + disconnected 重复提示
     bool m_imeComposing = false;            // 中文输入法是否正在预编辑
     QJsonObject m_pendingAuthRequest;       // 未连接时暂存的认证请求
     QString m_lastKeyDir;                   // 上次选择 sk-key 文件的目录
+
+    SavedAccountStore m_savedAccounts;      // 本地账号簿
+    PendingCredential m_pendingCredential;  // 待保存的登录凭据
+
+    QString m_pendingNewPassword;           // 待同步的新密码
+    bool m_hasPendingNewPassword = false;
+
+    // 登录后自动加载最近一条历史对话。
+    bool m_autoLoadLatestHistory = false;
+
+    // 本次 connect 希望继续的会话 ID；为空表示新建对话。
+    QString m_connectConversationId;
+
+    // 等待服务端返回的导出请求。
+    struct PendingExport
+    {
+        QString conversationId;
+        QString format;
+        QString filePath;
+        bool valid = false;
+    };
+
+    PendingExport m_pendingExport;
 
     LocalToolExecutor m_localTools;         // 客户端工具执行器
 };

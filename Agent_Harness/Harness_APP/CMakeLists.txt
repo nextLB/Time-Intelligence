@@ -64,17 +64,9 @@ qt_add_executable(main
     Backend/backend_controller.cpp
     Backend/backend_controller.h
 
-    # 本地账号记忆（Windows DPAPI 加密密码）
-    Backend/saved_accounts.cpp
-    Backend/saved_accounts.h
-
-    # 历史会话列表（每条右侧“...”菜单）
-    Backend/conversation_list.cpp
-    Backend/conversation_list.h
-
-    # 历史会话导出（Markdown / JSON）
-    Backend/history_exporter.cpp
-    Backend/history_exporter.h
+    # 客户端辅助功能（本地账号记忆 / 历史列表 / 历史导出）
+    Backend/backend_tools.cpp
+    Backend/backend_tools.h
 
     # JSONL 解析（Backend 传输层使用）
     jsonl_parser.cpp

@@ -1,7 +1,7 @@
 
 #include "main_window.h"
 
-#include "Backend/conversation_list.h"
+#include "Backend/backend_tools.h"
 #include "ui_theme.h"
 
 #include <QAbstractItemView>

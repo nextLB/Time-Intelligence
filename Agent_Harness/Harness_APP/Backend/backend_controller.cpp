@@ -2,9 +2,9 @@
 
 #include "backend_event_handler.h"
 #include "backend_renderer.h"
-#include "conversation_list.h"
-#include "history_exporter.h"
+#include "backend_tools.h"
 
+#include <QAbstractButton>
 #include <QAbstractScrollArea>
 #include <QAbstractSocket>
 #include <QAction>
@@ -2115,16 +2115,45 @@ void BackendController::onToolCallRequest(const QJsonObject &event)
     // 目前只有 run_windows_command 需要用户确认。
     if (name == "run_windows_command") {
         const QString cmd = args.value("command").toString();
+        const QString description =
+            event.value("description").toString().trimmed();
 
-        const auto answer = QMessageBox::question(
-            m_ui.chatView,
-            QStringLiteral("执行本地命令"),
-            QStringLiteral(
-                "模型请求在本机执行 PowerShell 命令：\n\n%1\n\n是否允许？"
-            ).arg(cmd),
-            QMessageBox::Yes | QMessageBox::No,
-            QMessageBox::No
+        QString mainText = description;
+
+        if (mainText.isEmpty()) {
+            mainText = QStringLiteral(
+                "AI 助手需要在这台电脑上执行一个操作。"
+                "它没有提供可读的操作说明，建议展开详情确认实际命令。"
+            );
+        }
+
+        QMessageBox box(m_ui.chatView);
+
+        box.setWindowTitle(QStringLiteral("确认本机操作"));
+        box.setIcon(QMessageBox::Question);
+        box.setTextFormat(Qt::PlainText);
+        box.setText(mainText);
+        box.setInformativeText(QStringLiteral(
+            "该操作会在你的电脑上运行。说明由 AI 生成，"
+            "实际执行的命令可以在“详情”中核对。"
+        ));
+        box.setDetailedText(cmd);
+        box.setStandardButtons(
+            QMessageBox::Yes | QMessageBox::No
         );
+        box.setDefaultButton(QMessageBox::No);
+
+        if (QAbstractButton *yesButton =
+                box.button(QMessageBox::Yes)) {
+            yesButton->setText(QStringLiteral("允许"));
+        }
+
+        if (QAbstractButton *noButton =
+                box.button(QMessageBox::No)) {
+            noButton->setText(QStringLiteral("拒绝"));
+        }
+
+        const int answer = box.exec();
 
         if (answer != QMessageBox::Yes) {
             if (m_state.toolBlocks.contains(callId)) {

@@ -567,6 +567,7 @@ class UserSession:
         call_id: str,
         name: str,
         args: dict,
+        description: str = "",
     ) -> str:
         if not self.alive:
             return "ok=False\nerror=会话已关闭\nstdout:\n\nstderr:\n"
@@ -581,6 +582,7 @@ class UserSession:
             "type": "tool_call_request",
             "call_id": call_id,
             "name": name,
+            "description": description,
             "args": args or {},
         })
 
@@ -719,17 +721,22 @@ class UserSession:
 
         for call in tool_calls:
             name = call.get("name") or ""
-            args = call.get("args") or {}
+            args = dict(call.get("args") or {})
             call_id = call.get("id") or str(uuid.uuid4())
 
             try:
                 executor = self.tools.executor_of(name)
 
                 if executor == "client":
+                    description = str(
+                        args.pop("description", "") or ""
+                    ).strip()
+
                     result_text = self._execute_client_tool(
                         call_id,
                         name,
                         args,
+                        description,
                     )
                 else:
                     result = self.tools.invoke(name, args)

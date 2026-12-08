@@ -25,6 +25,7 @@ def get_current_datetime() -> str:
 @tool
 def run_windows_command(
     command: str,
+    description: str,
     cwd: str = "",
     timeout_ms: int = 120000,
 ) -> str:
@@ -32,6 +33,11 @@ def run_windows_command(
 
     用于查看磁盘、文件、目录、进程、环境等本机信息。
     该工具由 Harness App 在用户本地执行，引擎侧不直接运行命令。
+
+    调用时必须同时提供 description 参数：
+    用一句不懂技术的用户能看懂的中文说明这条命令要做什么、
+    会读取或修改什么，不要复述命令本身，不要包含 PowerShell 语法。
+    例如：“查看电脑各磁盘的容量和剩余空间”。
     """
     return "client_tool_placeholder"
 

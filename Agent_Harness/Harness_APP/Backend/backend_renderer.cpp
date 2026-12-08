@@ -47,6 +47,10 @@ const ThemeColors &uiTheme()
     return themeColors(currentTheme());
 }
 
+// 消息卡片 / 工具卡片底部有 padding + margin，判断“是否在底部”
+// 时需要留出一定容差，否则会被误判成用户已经向上翻页。
+constexpr int kBottomScrollTolerance = 48;
+
 } // namespace
 
 
@@ -1372,6 +1376,14 @@ void renderAssistant(
         return;
     }
 
+    // 用户正在往上翻时，不强行把滚动条拉到底部。
+    // 必须在创建/修改卡片之前测量，避免新卡片高度影响判断。
+    QScrollBar *scrollBar = chatView->verticalScrollBar();
+    const bool wasAtBottom =
+        scrollBar->maximum() - scrollBar->value()
+        <= kBottomScrollTolerance;
+    const int previousScrollValue = scrollBar->value();
+
     // 真正有内容时才建卡片：避免模型还没输出就报错时留下空卡片。
     if (!state.assistantFrame) {
         state.assistantFrame = insertCardFrame(
@@ -1388,12 +1400,6 @@ void renderAssistant(
     }
 
     chatView->setUpdatesEnabled(false);
-
-    // 用户正在往上翻时，不强行把滚动条拉到底部。
-    QScrollBar *scrollBar = chatView->verticalScrollBar();
-    const bool wasAtBottom =
-        scrollBar->maximum() - scrollBar->value() <= 4;
-    const int previousScrollValue = scrollBar->value();
 
     clearFrameContents(state.assistantFrame);
 
@@ -1417,16 +1423,16 @@ void renderAssistant(
     }
 
     chatView->setTextCursor(cursor);
+    chatView->setUpdatesEnabled(true);
 
     if (wasAtBottom) {
         chatView->ensureCursorVisible();
+        scrollBar->setValue(scrollBar->maximum());
     } else {
         scrollBar->setValue(
             qMin(previousScrollValue, scrollBar->maximum())
         );
     }
-
-    chatView->setUpdatesEnabled(true);
 }
 
 
@@ -1631,7 +1637,8 @@ static void renderToolBlock(
 
     QScrollBar *scrollBar = chatView->verticalScrollBar();
     const bool wasAtBottom =
-        scrollBar->maximum() - scrollBar->value() <= 4;
+        scrollBar->maximum() - scrollBar->value()
+        <= kBottomScrollTolerance;
     const int previousScrollValue = scrollBar->value();
 
     chatView->setUpdatesEnabled(false);
@@ -1649,16 +1656,16 @@ static void renderToolBlock(
     QTextCursor viewCursor(chatView->document());
     viewCursor.setPosition(ts.frame->lastPosition());
     chatView->setTextCursor(viewCursor);
+    chatView->setUpdatesEnabled(true);
 
     if (wasAtBottom) {
         chatView->ensureCursorVisible();
+        scrollBar->setValue(scrollBar->maximum());
     } else {
         scrollBar->setValue(
             qMin(previousScrollValue, scrollBar->maximum())
         );
     }
-
-    chatView->setUpdatesEnabled(true);
 }
 
 
@@ -1673,6 +1680,12 @@ void beginToolCallBlock(
     if (!ui.chatView || callId.isEmpty()) {
         return;
     }
+
+    // 插入工具卡片前先记录是否在底部，避免新卡片高度影响判断。
+    QScrollBar *scrollBar = ui.chatView->verticalScrollBar();
+    const bool wasAtBottom =
+        scrollBar->maximum() - scrollBar->value()
+        <= kBottomScrollTolerance;
 
     // UI-only：工具调用前，模型可能已经输出了一段说明文字。
     // 先把这段文字记入本地展示记录，切换主题重建聊天区时不会丢。
@@ -1703,6 +1716,11 @@ void beginToolCallBlock(
     state.toolRenderCallId = callId;
 
     renderToolBlock(ui.chatView, state, callId);
+
+    if (wasAtBottom) {
+        ui.chatView->ensureCursorVisible();
+        scrollBar->setValue(scrollBar->maximum());
+    }
 }
 
 

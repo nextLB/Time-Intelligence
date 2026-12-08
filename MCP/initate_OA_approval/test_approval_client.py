@@ -12,10 +12,14 @@ DINGTALK_CLIENT_SECRET = "Jb62fhFXPku0BHzj7e6s_U5oN7dSQfqcPULtq8i-2awi5NVzedjlZV
 ORIGINATOR_USER_ID = "025861424151672834"
 ORIGINATOR_DEPT_ID = 1
 
-MCP_SERVER_PATH = (
-    r"D:\Agent\Time_Intelligence\MCP"
-    r"\dingtalk_approval_mcp.py"
+from pathlib import Path
+
+MCP_SERVER_PATH = str(
+    Path(__file__).resolve().with_name(
+        "dingtalk_approval_mcp.py"
+    )
 )
+
 
 
 # ==================== 主程序 ====================

@@ -49,6 +49,14 @@ struct ThemeColors
     QString selectionBg;    // 选中背景
     QString chatBgTop;      // 聊天卡片渐变起点
     QString chatBgBottom;   // 聊天卡片渐变终点
+
+    // 聊天消息卡片（方案 A：QTextEdit 内的矩形消息卡片）
+    QString userBubbleBg;       // 用户消息卡片背景
+    QString assistantBubbleBg;  // 助手消息卡片背景
+    QString toolCardBg;         // 工具调用卡片背景
+    QString bubbleBorder;       // 消息卡片边框
+    QString tableHeaderBg;      // Markdown 表格表头背景
+    QString tableBorder;        // Markdown 表格边框
 };
 
 

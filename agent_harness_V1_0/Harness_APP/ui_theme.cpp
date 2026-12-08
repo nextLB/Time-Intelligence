@@ -40,6 +40,13 @@ static ThemeColors makeNightColors()
     c.chatBgTop     = "#141E29";
     c.chatBgBottom  = "#101720";
 
+    c.userBubbleBg      = "#123B35";
+    c.assistantBubbleBg = "#131E29";
+    c.toolCardBg        = "#0F1A24";
+    c.bubbleBorder      = "#2C4350";
+    c.tableHeaderBg     = "#1A2937";
+    c.tableBorder       = "#33475A";
+
     return c;
 }
 
@@ -70,6 +77,13 @@ static ThemeColors makeDayColors()
     c.selectionBg   = "#DCE4FF";
     c.chatBgTop     = "#FFFFFF";
     c.chatBgBottom  = "#F8FAFC";
+
+    c.userBubbleBg      = "#E8EEFF";
+    c.assistantBubbleBg = "#F8FAFC";
+    c.toolCardBg        = "#F1F5F9";
+    c.bubbleBorder      = "#D8E1EC";
+    c.tableHeaderBg     = "#EDF2F7";
+    c.tableBorder       = "#CBD6E2";
 
     return c;
 }

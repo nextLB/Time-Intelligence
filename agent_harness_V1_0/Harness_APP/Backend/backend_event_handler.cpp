@@ -719,20 +719,27 @@ void handleBackendEvent(
     // --------------------------------------------------------
 
     else if (eventType == "response_done") {
-        // 以完整文本为准做最后一次渲染
-        state.assistantText = event.value("text").toString();
+        // 以完整文本为准做最后一次渲染。
+        // finalizeAssistant 会清空 assistantText，所以这里先保存一份，
+        // 供后面的 displayMessages 主题重绘使用。
+        const QString finalText =
+            event.value("text").toString();
+
+        state.assistantText = finalText;
 
         if (state.renderTimer) {
             state.renderTimer->stop();
         }
         state.renderDirty = false;
-        renderAssistant(ui.chatView, state);
 
-        finalizeAssistant(ui.chatView, state);
-        appendUsageLine(
+        // usage 直接画在助手卡片内部，避免单独一行飘在消息流里。
+        renderAssistant(
             ui.chatView,
+            state,
             event.value("usage").toObject()
         );
+
+        finalizeAssistant(ui.chatView, state);
 
         // UI-only：记录本轮助手回答，供主题切换时本地重绘。
         {
@@ -741,7 +748,7 @@ void handleBackendEvent(
 
             QJsonObject record;
             record.insert("role", "assistant");
-            record.insert("content", state.assistantText);
+            record.insert("content", finalText);
 
             if (!usage.isEmpty()) {
                 record.insert("usage", usage);

@@ -20,6 +20,7 @@
 #include <QJsonArray>
 #include <QString>
 
+class QTextFrame;
 class QTimer;
 struct BackendUiRefs;
 
@@ -32,7 +33,7 @@ struct BackendUiRefs;
 // ------------------------------------------------------------
 struct ToolRenderState
 {
-    int blockPos = -1;              // 工具块起始位置（QTextDocument 字符位置）
+    QTextFrame *frame = nullptr;    // 工具卡片所在的文档 frame
     QString name;                   // 工具名
     QString command;                // 工具参数中的 command
     QString status = "running";     // running/success/failed/timed_out/denied
@@ -40,6 +41,7 @@ struct ToolRenderState
     int exitCode = 0;               // 进程退出码
     qint64 durationMs = 0;          // 执行耗时
     bool finished = false;          // 是否已收到最终结果
+    bool recorded = false;          // 是否已写入 displayMessages（主题重绘用）
 };
 
 
@@ -59,7 +61,7 @@ struct BackendState
 
     // ---------------- 助手流式输出 ----------------
     bool assistantActive = false;   // 是否正在接收助手回答
-    int assistantBlockPos = -1;     // 助手块起始位置
+    QTextFrame *assistantFrame = nullptr; // 当前助手消息卡片
     QString assistantText;          // 已累积的助手文本
     QTimer *renderTimer = nullptr;  // 40ms 渲染节流定时器
     bool renderDirty = false;       // 是否有待刷新增量

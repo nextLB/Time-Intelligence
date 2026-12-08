@@ -107,12 +107,14 @@ void beginAssistant(
 );
 
 // 按当前 assistantText 整块重绘助手回答。
+// usage 非空时，同时把 token 用量画在助手卡片底部。
 void renderAssistant(
     QTextEdit *chatView,
-    BackendState &state
+    BackendState &state,
+    const QJsonObject &usage = QJsonObject()
 );
 
-// 结束助手回答块：停止定时器、清理状态、追加换行。
+// 结束助手回答块：停止定时器并清理流式状态（卡片保留在文档中）。
 void finalizeAssistant(
     QTextEdit *chatView,
     BackendState &state

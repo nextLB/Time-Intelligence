@@ -26,6 +26,7 @@
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTextEdit>
+#include <QTextOption>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -534,6 +535,9 @@ MainWindow::MainWindow(QWidget *parent)
 
     chatView->setObjectName("chatView");
     chatView->setReadOnly(true);
+    chatView->setWordWrapMode(
+        QTextOption::WrapAtWordBoundaryOrAnywhere
+    );
     chatView->setSizePolicy(
         QSizePolicy::Expanding,
         QSizePolicy::Expanding

@@ -1867,10 +1867,15 @@ void BackendController::onJsonLineReceived(
     const QString eventType =
         event.value("type").toString();
 
-    // tool_call_request / history_exported 需要 Controller
-    // 立即处理，其余事件统一交给事件处理器。
+    // tool_call_request / tool_confirm_request / history_exported
+    // 需要 Controller 立即处理，其余事件统一交给事件处理器。
     if (eventType == "tool_call_request") {
         onToolCallRequest(event);
+        return;
+    }
+
+    if (eventType == "tool_confirm_request") {
+        onToolConfirmRequest(event);
         return;
     }
 
@@ -2176,6 +2181,91 @@ void BackendController::onToolCallRequest(const QJsonObject &event)
     }
 
     m_localTools.execute(callId, name, args);
+}
+
+
+void BackendController::onToolConfirmRequest(
+    const QJsonObject &event
+)
+{
+    const QString callId =
+        event.value("call_id").toString().trimmed();
+
+    if (callId.isEmpty()) {
+        fprintf(
+            stderr,
+            "[Harness] Invalid tool_confirm_request: missing call_id\n"
+        );
+        fflush(stderr);
+        return;
+    }
+
+    const QString toolName =
+        event.value("name").toString();
+
+    const QString title =
+        event.value("title").toString(
+            QStringLiteral("确认操作")
+        );
+
+    const QString text =
+        event.value("text").toString();
+
+    const QString details =
+        event.value("details").toString();
+
+    // 弹窗期间连接可能断开；先记下身份信息，
+    // 确保回传时仍使用请求发生时的值。
+    const int userId = m_state.userId;
+    const QString skKey = m_state.skKey;
+
+    QString message = text.isEmpty()
+        ? QStringLiteral("是否确认执行该操作？")
+        : text;
+
+    if (!details.isEmpty()) {
+        message += QStringLiteral("\n\n");
+        message += details;
+    }
+
+    QMessageBox box(m_ui.chatView);
+
+    box.setWindowTitle(title);
+    box.setIcon(QMessageBox::Question);
+    box.setTextFormat(Qt::PlainText);
+    box.setText(message);
+    box.setStandardButtons(
+        QMessageBox::Yes | QMessageBox::No
+    );
+    box.setDefaultButton(QMessageBox::No);
+
+    const bool isDingTalkSubmit =
+        toolName == "dingtalk_submit_test_form_one";
+
+    if (QAbstractButton *yesButton =
+            box.button(QMessageBox::Yes)) {
+        yesButton->setText(
+            isDingTalkSubmit
+                ? QStringLiteral("确认提交")
+                : QStringLiteral("允许")
+        );
+    }
+
+    if (QAbstractButton *noButton =
+            box.button(QMessageBox::No)) {
+        noButton->setText(QStringLiteral("取消"));
+    }
+
+    const bool confirmed = (box.exec() == QMessageBox::Yes);
+
+    sendRequest(
+        makeToolConfirmResultRequest(
+            userId,
+            skKey,
+            callId,
+            confirmed
+        )
+    );
 }
 
 

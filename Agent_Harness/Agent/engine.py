@@ -439,6 +439,13 @@ class AgentEngine:
                             session,
                         )
 
+                    elif request_type == "tool_confirm_result":
+                        self._handle_tool_confirm_result(
+                            conn,
+                            request,
+                            session,
+                        )
+
                     elif request_type == "history_list":
                         self._handle_history_list(
                             conn,
@@ -1215,6 +1222,46 @@ class AgentEngine:
                 f"user_id={session.user_id} "
                 f"未匹配的 tool_call_result: {call_id}"
             )
+
+    def _handle_tool_confirm_result(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> None:
+        """处理客户端对引擎侧工具确认弹窗的回应。"""
+        if not self._check_identity(conn, request, session):
+            return
+
+        call_id = request.get("call_id")
+
+        if not isinstance(call_id, str) or not call_id.strip():
+            session.send({
+                "type": "error",
+                "message": "tool_confirm_result 缺少 call_id",
+            })
+            return
+
+        confirmed = request.get("confirmed") is True
+
+        found = session.resolve_client_confirmation(
+            call_id.strip(),
+            confirmed,
+        )
+
+        if not found:
+            logger.warning(
+                f"user_id={session.user_id} "
+                f"未匹配的 tool_confirm_result: {call_id}"
+            )
+            return
+
+        logger.info(
+            f"user_id={session.user_id} "
+            f"工具确认 call_id={call_id} "
+            f"confirmed={confirmed}"
+        )
+
     # --------------------------------------------------------
     # 历史会话请求
     # --------------------------------------------------------

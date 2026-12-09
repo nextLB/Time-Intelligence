@@ -186,4 +186,12 @@ QJsonObject makeToolCallResultRequest(
     const QJsonObject &result
 );
 
+// tool_confirm_result：把 App 对引擎侧工具确认弹窗的回应回传给引擎。
+QJsonObject makeToolConfirmResultRequest(
+    int userId,
+    const QString &skKey,
+    const QString &callId,
+    bool confirmed
+);
+
 #endif // BACKEND_TRANSPORT_H

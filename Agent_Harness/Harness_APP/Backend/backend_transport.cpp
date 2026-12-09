@@ -276,6 +276,25 @@ QJsonObject makeToolCallResultRequest(
 }
 
 
+QJsonObject makeToolConfirmResultRequest(
+    int userId,
+    const QString &skKey,
+    const QString &callId,
+    bool confirmed
+)
+{
+    QJsonObject request;
+
+    request.insert("type", "tool_confirm_result");
+    request.insert("user_id", userId);
+    request.insert("sk-key", skKey);
+    request.insert("call_id", callId);
+    request.insert("confirmed", confirmed);
+
+    return request;
+}
+
+
 // ============================================================
 //  二、BackendTransport 实现
 //

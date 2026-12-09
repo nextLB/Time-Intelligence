@@ -216,6 +216,9 @@ private:
         const QJsonObject &result
     );
 
+    // 引擎侧工具执行前的用户确认弹窗。
+    void onToolConfirmRequest(const QJsonObject &event);
+
     // ---------------- 主题切换（纯 UI） ----------------
     // 只更新 QPalette/QSS 并请求聊天区本地重绘；
     // 不修改任何请求、事件或连接逻辑。

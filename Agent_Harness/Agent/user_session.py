@@ -20,6 +20,7 @@ from langgraph.graph.message import add_messages
 
 from config import (
     BASE_URL,
+    CLIENT_CONFIRM_TIMEOUT,
     CLIENT_TOOL_MAX_OUTPUT_CHARS,
     CLIENT_TOOL_TIMEOUT,
     HISTORY_ENABLED,
@@ -35,6 +36,7 @@ from config import (
 from account_store import make_history_key
 from conversation_store import ConversationStore
 from RAG import ChromaRAG
+from tool_runtime import current_session
 from tools import get_default_registry
 
 
@@ -127,6 +129,10 @@ class UserSession:
         # 客户端工具调用（由 Harness App 执行）
         self.pending_client_tools: dict[str, dict] = {}
         self.pending_client_tools_lock = threading.Lock()
+
+        # 引擎侧工具执行前，请求客户端弹窗确认
+        self.pending_confirmations: dict[str, dict] = {}
+        self.pending_confirmations_lock = threading.Lock()
 
         # 单会话推理并发保护
         self.infer_lock = threading.Lock()
@@ -510,6 +516,23 @@ class UserSession:
         finally:
             self.finish_infer()
 
+    def _invoke_local_tool(
+        self,
+        name: str,
+        args: dict,
+    ):
+        """在工具执行期间把当前会话放进上下文。
+
+        进程级工具本身拿不到 UserSession；需要向客户端弹窗确认的
+        工具可以通过 tool_runtime.current_session 取到它。
+        """
+        token = current_session.set(self)
+
+        try:
+            return self.tools.invoke(name, args)
+        finally:
+            current_session.reset(token)
+
     def _cancel_pending_client_tools(self, reason: str) -> None:
         with self.pending_client_tools_lock:
             items = list(self.pending_client_tools.values())
@@ -608,6 +631,108 @@ class UserSession:
             )
 
         return str(rec.get("result") or "")
+
+    # --------------------------------------------------------
+    # 引擎侧工具：执行前请求客户端确认
+    # --------------------------------------------------------
+
+    def request_client_confirmation(
+        self,
+        name: str,
+        title: str,
+        text: str,
+        details: str = "",
+    ) -> str:
+        """向客户端请求一次用户确认。
+
+        返回：
+            confirmed   —— 用户确认
+            cancelled   —— 用户取消
+            timeout     —— 等待超时
+            unavailable —— 会话或连接不可用
+        """
+        if not self.alive:
+            return "unavailable"
+
+        call_id = str(uuid.uuid4())
+        waiter = threading.Event()
+        record = {
+            "event": waiter,
+            "status": "pending",
+        }
+
+        with self.pending_confirmations_lock:
+            self.pending_confirmations[call_id] = record
+
+        sent = self.send({
+            "type": "tool_confirm_request",
+            "call_id": call_id,
+            "name": name,
+            "title": title,
+            "text": text,
+            "details": details,
+        })
+
+        if not sent:
+            with self.pending_confirmations_lock:
+                self.pending_confirmations.pop(call_id, None)
+
+            return "unavailable"
+
+        finished = waiter.wait(timeout=CLIENT_CONFIRM_TIMEOUT)
+
+        with self.pending_confirmations_lock:
+            record = self.pending_confirmations.pop(
+                call_id,
+                record,
+            )
+
+        if not self.alive:
+            return "unavailable"
+
+        if not finished:
+            logger.warning(
+                f"user_id={self.user_id} 等待客户端确认超时 "
+                f"name={name} call_id={call_id}"
+            )
+            return "timeout"
+
+        return str(record.get("status") or "cancelled")
+
+    def resolve_client_confirmation(
+        self,
+        call_id: str,
+        confirmed: bool,
+    ) -> bool:
+        """接收客户端确认结果；找不到对应请求时返回 False。"""
+        with self.pending_confirmations_lock:
+            record = self.pending_confirmations.get(call_id)
+
+            if record is None:
+                return False
+
+            record["status"] = (
+                "confirmed" if confirmed else "cancelled"
+            )
+            record["event"].set()
+
+        return True
+
+    def _cancel_pending_confirmations(self, reason: str) -> None:
+        """会话结束时，取消所有等待中的确认请求。"""
+        with self.pending_confirmations_lock:
+            records = list(self.pending_confirmations.values())
+            self.pending_confirmations.clear()
+
+        for record in records:
+            record["status"] = "cancelled"
+            record["event"].set()
+
+        if records:
+            logger.info(
+                f"user_id={self.user_id} 已取消 "
+                f"{len(records)} 个待确认请求：{reason}"
+            )
 
     # --------------------------------------------------------
     # 推理
@@ -739,7 +864,7 @@ class UserSession:
                         description,
                     )
                 else:
-                    result = self.tools.invoke(name, args)
+                    result = self._invoke_local_tool(name, args)
                     result_text = str(result)
             except Exception as exc:
                 logger.exception(
@@ -1090,5 +1215,6 @@ class UserSession:
             })
 
     def close(self) -> None:
+        self._cancel_pending_confirmations("会话关闭")
         self.alive = False
         self.messages.clear()

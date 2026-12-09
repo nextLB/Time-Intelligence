@@ -9,7 +9,9 @@ from langchain_core.tools import tool
 from config import WEB_SEARCH_ENABLED
 from dingtalk_tools import (
     dingtalk_execute_approval_task,
+    dingtalk_get_user_detail,
     dingtalk_list_pending_approvals,
+    dingtalk_search_user_by_name,
     dingtalk_set_identity,
     dingtalk_submit_test_form_one,
 )
@@ -69,6 +71,14 @@ def create_default_registry() -> ToolRegistry:
     )
     registry.register(
         dingtalk_set_identity,
+        executor="local",
+    )
+    registry.register(
+        dingtalk_search_user_by_name,
+        executor="local",
+    )
+    registry.register(
+        dingtalk_get_user_detail,
         executor="local",
     )
 

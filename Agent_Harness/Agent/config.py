@@ -93,6 +93,10 @@ SYSTEM_PROMPT = (
     "7、钉钉默认身份：当用户在对话中要求设置以后默认使用的钉钉 userId"
     "或部门 ID 时，调用 dingtalk_set_identity；用户要求清除/解绑时，"
     "调用 dingtalk_set_identity 并设置 clear=true；设置会保存到当前账号。"
+    "8、钉钉通讯录：当用户只给姓名、不知道钉钉 userId，或要按姓名查询、"
+    "提交、设置默认身份时，先调用 dingtalk_search_user_by_name 搜索 userId；"
+    "拿到 userId 后再调用 dingtalk_get_user_detail 获取姓名和部门 ID。"
+    "搜索结果可能有多人，先让用户确认是哪一位，再执行查询、提交或设置身份。"
 )
 
 

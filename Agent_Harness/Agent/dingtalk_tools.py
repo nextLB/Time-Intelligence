@@ -691,3 +691,239 @@ def dingtalk_set_identity(
         "message": message,
         **result,
     })
+
+
+# ============================================================
+# 工具：按姓名搜索钉钉用户
+# ============================================================
+
+@tool
+def dingtalk_search_user_by_name(
+    query_word: str,
+    offset: int = 0,
+    size: int = 20,
+    full_match_field: int = 1,
+) -> str:
+    """按姓名、拼音或英文名搜索钉钉用户，返回匹配的 userId 列表。
+
+    当用户只提供姓名、不知道钉钉 userId，或说“查一下刘博的待审批”
+    “以后用刘博的钉钉身份”等时，先调用本工具。
+
+    参数说明：
+    - query_word：搜索关键词，通常是姓名。
+    - offset：分页页码，从 0 开始，默认 0。
+    - size：分页大小，范围 1-100，默认 20。
+    - full_match_field：1 精确匹配姓名，0 模糊匹配，默认 1。
+      精确匹配不到时可以改用 0 再试一次。
+
+    返回：
+    - success、queryWord、count、userIds、hasMore、totalCount。
+    - 结果只有 userId；需要姓名和部门时，再对每个 userId 调用
+      dingtalk_get_user_detail。
+    """
+    query_word = str(query_word or "").strip()
+
+    if not query_word:
+        return _json_result({
+            "success": False,
+            "need_query_word": True,
+            "message": "请先向用户询问要搜索的姓名。",
+        })
+
+    try:
+        offset = int(offset)
+        size = int(size)
+        full_match_field = int(full_match_field)
+    except (TypeError, ValueError):
+        return _json_result({
+            "success": False,
+            "error": (
+                "offset / size / full_match_field 必须是整数"
+            ),
+        })
+
+    if offset < 0:
+        return _json_result({
+            "success": False,
+            "error": "offset 不能小于 0",
+        })
+
+    if not 1 <= size <= 100:
+        return _json_result({
+            "success": False,
+            "error": "size 必须在 1 到 100 之间",
+        })
+
+    if full_match_field not in (0, 1):
+        return _json_result({
+            "success": False,
+            "error": "full_match_field 只能为 0 或 1",
+        })
+
+    if not DINGTALK_CLIENT_ID or not DINGTALK_CLIENT_SECRET:
+        return _json_result({
+            "success": False,
+            "error": (
+                "钉钉应用未配置：请检查 config.py 或 .env 中的 "
+                "DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET。"
+            ),
+        })
+
+    _prepare_env()
+    mcp_tools = _load_mcp_module()
+
+    try:
+        result = _run_async(
+            mcp_tools.dingtalk_search_user_by_name(
+                query_word=query_word,
+                offset=offset,
+                size=size,
+                full_match_field=full_match_field,
+            ),
+            timeout=DINGTALK_TIMEOUT + 60,
+        )
+    except Exception as exc:
+        logger.exception(
+            "钉钉用户搜索失败 "
+            f"query_word={query_word!r}"
+        )
+        return _json_result({
+            "success": False,
+            "error": f"钉钉用户搜索失败：{exc}",
+        })
+
+    user_ids = result.get("userIds") if isinstance(result, dict) else None
+
+    if not isinstance(user_ids, list):
+        user_ids = []
+
+    user_ids = [
+        str(uid).strip()
+        for uid in user_ids
+        if str(uid).strip()
+    ]
+
+    logger.info(
+        "钉钉用户搜索成功 "
+        f"query_word={query_word!r} "
+        f"count={len(user_ids)}"
+    )
+
+    return _json_result({
+        "success": True,
+        "queryWord": (
+            result.get("queryWord")
+            if isinstance(result, dict)
+            else query_word
+        ) or query_word,
+        "count": len(user_ids),
+        "userIds": user_ids,
+        "hasMore": bool(
+            result.get("hasMore")
+            if isinstance(result, dict)
+            else False
+        ),
+        "totalCount": (
+            result.get("totalCount")
+            if isinstance(result, dict)
+            else None
+        ),
+    })
+
+
+# ============================================================
+# 工具：查询钉钉用户详情（姓名 / 部门）
+# ============================================================
+
+@tool
+def dingtalk_get_user_detail(
+    user_id: str,
+    language: str = "zh_CN",
+) -> str:
+    """根据钉钉 userId 查询用户姓名和所在部门 ID 列表。
+
+    当已经拿到 userId，需要确认姓名或获取部门 ID 时调用。
+    典型场景：
+    - 按姓名搜索到多个 userId，逐个查询详情让用户确认；
+    - 用户说“以后默认用我的钉钉身份”时，查部门 ID 后
+      再调用 dingtalk_set_identity 保存；
+    - 按姓名查询待审批或提交审批前，先解析 userId + 部门。
+
+    参数说明：
+    - user_id：钉钉 userId（不是姓名或手机号）。
+      可先调用 dingtalk_search_user_by_name 获取。
+    - language：通讯录语言，zh_CN（默认）或 en_US。
+
+    返回：
+    - success、userId、name、departmentIds。
+    """
+    user_id = str(user_id or "").strip()
+    language = str(language or "zh_CN").strip()
+
+    if not user_id:
+        return _json_result({
+            "success": False,
+            "need_user_id": True,
+            "message": "请先提供钉钉 userId。",
+        })
+
+    if language not in ("zh_CN", "en_US"):
+        return _json_result({
+            "success": False,
+            "error": "language 只能为 zh_CN 或 en_US",
+        })
+
+    if not DINGTALK_CLIENT_ID or not DINGTALK_CLIENT_SECRET:
+        return _json_result({
+            "success": False,
+            "error": (
+                "钉钉应用未配置：请检查 config.py 或 .env 中的 "
+                "DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET。"
+            ),
+        })
+
+    _prepare_env()
+    mcp_tools = _load_mcp_module()
+
+    try:
+        result = _run_async(
+            mcp_tools.dingtalk_get_user_detail(
+                user_id=user_id,
+                language=language,
+            ),
+            timeout=DINGTALK_TIMEOUT + 60,
+        )
+    except Exception as exc:
+        logger.exception(
+            "查询钉钉用户详情失败 "
+            f"user_id={user_id}"
+        )
+        return _json_result({
+            "success": False,
+            "error": f"查询钉钉用户详情失败：{exc}",
+        })
+
+    if not isinstance(result, dict):
+        return _json_result({
+            "success": False,
+            "error": "钉钉用户详情返回格式异常",
+        })
+
+    department_ids = result.get("departmentIds") or []
+
+    if not isinstance(department_ids, list):
+        department_ids = []
+
+    logger.info(
+        "钉钉用户详情查询成功 "
+        f"user_id={user_id} "
+        f"department_count={len(department_ids)}"
+    )
+
+    # 不把 raw（可能含手机号等）回传给模型
+    return _json_result({
+        "success": True,
+        "userId": result.get("userId") or user_id,
+        "name": result.get("name") or "",
+        "departmentIds": department_ids,
+    })

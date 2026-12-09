@@ -9,6 +9,7 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 
 DINGTALK_API_BASE = "https://api.dingtalk.com"
+DINGTALK_OAPI_BASE = "https://oapi.dingtalk.com"
 TEST_FORM_ONE_PROCESS_CODE = "PROC-9D512414-00B1-488C-A88D-B2EAB44872B0"
 
 mcp = FastMCP("dingtalk-tools")
@@ -397,6 +398,179 @@ async def dingtalk_execute_approval_task(
             else "钉钉未确认操作成功"
         ),
         "rawResponse": data,
+    }
+
+
+# ==================== 通用请求封装（旧版 topapi，access_token 走查询参数）====================
+
+async def dingtalk_topapi_request(
+    path: str,
+    json_body: dict[str, Any],
+) -> dict[str, Any]:
+    """调用钉钉旧版 topapi（oapi.dingtalk.com）。"""
+    access_token = await get_access_token()
+
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.post(
+            f"{DINGTALK_OAPI_BASE}{path}",
+            params={"access_token": access_token},
+            json=json_body,
+        )
+
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"钉钉接口调用失败：POST {path}，"
+            f"HTTP {response.status_code}, {response.text[:1500]}"
+        )
+
+    data = response.json()
+
+    if not isinstance(data, dict):
+        raise RuntimeError(f"钉钉返回格式异常：{data}")
+
+    if data.get("errcode") not in (0, None):
+        raise RuntimeError(
+            f"钉钉接口返回错误：errcode={data.get('errcode')}, "
+            f"errmsg={data.get('errmsg')}"
+        )
+
+    return data
+
+
+# ==================== 工具：按名称搜索用户 ====================
+
+@mcp.tool()
+async def dingtalk_search_user_by_name(
+    query_word: str,
+    offset: int = 0,
+    size: int = 20,
+    full_match_field: int = 1,
+) -> dict[str, Any]:
+    """根据姓名（或姓名拼音/英文名）搜索钉钉用户，返回匹配的 userId 列表。
+
+    参数：
+        query_word: 搜索关键词，通常是姓名。
+        offset: 分页页码，从 0 开始，默认 0。
+        size: 分页大小，范围 1-100，默认 20。
+        full_match_field: 1 精确匹配姓名，0 模糊匹配，默认 1。
+
+    返回：
+        success、queryWord、count、userIds、hasMore、totalCount。
+
+    所需权限：
+        搜索企业通讯录的权限。
+    """
+    query_word = query_word.strip()
+
+    if not query_word:
+        raise ValueError("query_word 不能为空")
+
+    if offset < 0:
+        raise ValueError("offset 不能小于 0")
+
+    if not 1 <= size <= 100:
+        raise ValueError("size 必须在 1 到 100 之间")
+
+    if full_match_field not in (0, 1):
+        raise ValueError("full_match_field 只能为 0（模糊）或 1（精确）")
+
+    data = await dingtalk_request(
+        "POST",
+        "/v1.0/contact/users/search",
+        json={
+            "queryWord": query_word,
+            "offset": offset,
+            "size": size,
+            "fullMatchField": full_match_field,
+        },
+    )
+
+    raw_list = data.get("list") or []
+
+    user_ids: list[str] = []
+    for item in raw_list:
+        if isinstance(item, dict):
+            uid = item.get("userId") or item.get("userid") or ""
+        else:
+            uid = item
+
+        uid = str(uid or "").strip()
+
+        if uid and uid not in user_ids:
+            user_ids.append(uid)
+
+    return {
+        "success": True,
+        "queryWord": query_word,
+        "count": len(user_ids),
+        "userIds": user_ids,
+        "hasMore": bool(data.get("hasMore")),
+        "totalCount": data.get("totalCount"),
+    }
+
+
+# ==================== 工具：查询用户详情（含部门 ID）====================
+
+@mcp.tool()
+async def dingtalk_get_user_detail(
+    user_id: str,
+    language: str = "zh_CN",
+) -> dict[str, Any]:
+    """根据 userId 获取钉钉用户详情，包含姓名和所在部门 ID 列表。
+
+    参数：
+        user_id: 钉钉 userId（不是姓名或手机号）。
+            可先调用 dingtalk_search_user_by_name 获取。
+        language: 通讯录语言，zh_CN（默认）或 en_US。
+
+    返回：
+        success、userId、name、departmentIds、raw。
+
+    所需权限：
+        成员信息读权限。
+    """
+    user_id = user_id.strip()
+
+    if not user_id:
+        raise ValueError("user_id 不能为空")
+
+    if language not in ("zh_CN", "en_US"):
+        raise ValueError("language 只能为 zh_CN 或 en_US")
+
+    data = await dingtalk_topapi_request(
+        "/topapi/v2/user/get",
+        {
+            "userid": user_id,
+            "language": language,
+        },
+    )
+
+    user = data.get("result")
+
+    if not isinstance(user, dict):
+        raise RuntimeError(f"钉钉未返回用户详情：{data}")
+
+    raw_dept = user.get("dept_id_list") or user.get("deptIdList") or []
+
+    if not isinstance(raw_dept, list):
+        raw_dept = [raw_dept]
+
+    department_ids: list[int] = []
+    for value in raw_dept:
+        try:
+            dept_id = int(value)
+        except (TypeError, ValueError):
+            continue
+
+        if dept_id not in department_ids:
+            department_ids.append(dept_id)
+
+    return {
+        "success": True,
+        "userId": user.get("userid") or user_id,
+        "name": user.get("name") or "",
+        "departmentIds": department_ids,
+        "raw": user,
     }
 
 

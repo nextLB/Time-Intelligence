@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 from typing import Any
@@ -11,6 +12,8 @@ from mcp.server.fastmcp import FastMCP
 DINGTALK_API_BASE = "https://api.dingtalk.com"
 DINGTALK_OAPI_BASE = "https://oapi.dingtalk.com"
 TEST_FORM_ONE_PROCESS_CODE = "PROC-9D512414-00B1-488C-A88D-B2EAB44872B0"
+TEMPLATE_LIST_PATH = "/v1.0/workflow/processes/userVisibilities/templates"
+FORM_SCHEMA_PATH = "/v1.0/workflow/forms/schemas/processCodes"
 
 mcp = FastMCP("dingtalk-tools")
 
@@ -572,6 +575,316 @@ async def dingtalk_get_user_detail(
         "departmentIds": department_ids,
         "raw": user,
     }
+
+
+# ==================== 工具：审批模板与表单 schema ====================
+
+def normalize_template(
+    raw: Any,
+    include_raw: bool = False,
+) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        result: dict[str, Any] = {
+            "name": "",
+            "processCode": "",
+        }
+        if include_raw:
+            result["raw"] = raw
+        return result
+
+    result = {
+        "name": raw.get("name") or "",
+        "url": raw.get("url") or "",
+        "iconUrl": raw.get("iconUrl") or "",
+        "processCode": raw.get("processCode") or "",
+        "dirId": raw.get("dirId") or "",
+        "dirName": raw.get("dirName") or "",
+    }
+    if include_raw:
+        result["raw"] = raw
+    return result
+
+
+def normalize_schema_control(
+    raw: Any,
+    include_raw: bool = False,
+) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        result: dict[str, Any] = {"componentName": ""}
+        if include_raw:
+            result["raw"] = raw
+        return result
+
+    props = raw.get("props")
+    if not isinstance(props, dict):
+        props = {}
+
+    raw_options = props.get("options") or []
+    if not isinstance(raw_options, list):
+        raw_options = []
+
+    option_items: list[Any] = []
+    for option in raw_options:
+        if isinstance(option, str) and option.strip().startswith("{"):
+            try:
+                parsed = json.loads(option)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                option_items.append(parsed)
+                continue
+        option_items.append(option)
+
+    options: list[Any] = []
+    for option in option_items:
+        if isinstance(option, dict):
+            options.append(
+                option.get("value") or option.get("key") or option
+            )
+        else:
+            options.append(option)
+
+    result: dict[str, Any] = {
+        "componentName": raw.get("componentName") or "",
+        "id": props.get("id") or "",
+        "label": props.get("label") or "",
+        "bizAlias": props.get("bizAlias") or "",
+        "required": bool(props.get("required", False)),
+        "placeholder": props.get("placeholder") or "",
+        "options": options,
+        "optionItems": option_items,
+        "unit": props.get("unit") or "",
+        "format": props.get("format") or "",
+        "align": props.get("align") or "",
+        "tableViewMode": props.get("tableViewMode") or "",
+    }
+
+    for key in ("value", "content", "text"):
+        value = props.get(key)
+        if value not in (None, ""):
+            result["text"] = value
+            break
+
+    children = raw.get("children")
+    if isinstance(children, list) and children:
+        result["children"] = [
+            normalize_schema_control(
+                child,
+                include_raw=include_raw,
+            )
+            for child in children
+        ]
+
+    if include_raw:
+        result["raw"] = raw
+
+    return result
+
+
+@mcp.tool()
+async def dingtalk_list_user_visible_approval_templates(
+    user_id: str,
+    max_results: int = 100,
+    next_token: int = 0,
+    include_raw: bool = False,
+) -> dict[str, Any]:
+    """列出指定钉钉用户可见的全部审批表单/模板，并自动分页。
+
+    参数：
+        user_id:
+            要查询的钉钉员工 userId。
+            留空字符串时查询企业下所有审批表单。
+        max_results:
+            每页数量，范围 1-100。
+        next_token:
+            起始分页游标，首次查询传 0。
+            通常无需修改，工具会自动翻页直到取完所有表单。
+        include_raw:
+            是否在每个表单里附带钉钉返回的原始字段，默认 False。
+
+    返回：
+        success、userId、count、items、processCodes、pageCount、scope。
+
+    所需权限：
+        企业内部应用或第三方企业应用的“工作流模板读权限”。
+    """
+    user_id = user_id.strip()
+
+    if not 1 <= max_results <= 100:
+        raise ValueError("max_results 必须在 1 到 100 之间")
+
+    if next_token < 0:
+        raise ValueError("next_token 不能小于 0")
+
+    items: list[dict[str, Any]] = []
+    seen_process_codes: set[str] = set()
+    page_count = 0
+    current_token = next_token
+    raw_responses: list[dict[str, Any]] = []
+
+    while True:
+        page_count += 1
+        if page_count > 1000:
+            raise RuntimeError(
+                "分页次数超过 1000，已停止以避免无限循环"
+            )
+
+        params: dict[str, Any] = {
+            "maxResults": max_results,
+            "nextToken": current_token,
+        }
+        if user_id:
+            params["userId"] = user_id
+
+        data = await dingtalk_request(
+            "GET",
+            TEMPLATE_LIST_PATH,
+            params=params,
+        )
+        raw_responses.append(data)
+
+        result = data.get("result")
+        if not isinstance(result, dict):
+            raise RuntimeError(f"钉钉返回结果格式异常：{data}")
+
+        raw_items = result.get("processList") or []
+        if not isinstance(raw_items, list):
+            raise RuntimeError(
+                f"钉钉返回的 processList 格式异常：{data}"
+            )
+
+        for raw_item in raw_items:
+            item = normalize_template(
+                raw_item,
+                include_raw=include_raw,
+            )
+            process_code = str(item.get("processCode") or "")
+            if process_code and process_code in seen_process_codes:
+                continue
+            if process_code:
+                seen_process_codes.add(process_code)
+            items.append(item)
+
+        token = result.get("nextToken")
+        if token in (None, "", 0, "0"):
+            break
+
+        try:
+            new_token = int(token)
+        except (TypeError, ValueError):
+            raise RuntimeError(
+                f"钉钉返回了无法识别的 nextToken：{token}"
+            )
+
+        if new_token == current_token:
+            raise RuntimeError(
+                "钉钉返回的 nextToken 未推进，"
+                f"仍为 {new_token}，已停止以避免死循环"
+            )
+
+        current_token = new_token
+
+    process_codes = [
+        str(item["processCode"])
+        for item in items
+        if item.get("processCode")
+    ]
+
+    return {
+        "success": True,
+        "userId": user_id or None,
+        "count": len(items),
+        "items": items,
+        "processCodes": process_codes,
+        "pageCount": page_count,
+        "scope": {
+            "userId": user_id or None,
+            "maxResults": max_results,
+            "startNextToken": next_token,
+        },
+        "rawResponses": raw_responses,
+    }
+
+
+@mcp.tool()
+async def dingtalk_get_approval_form_schema(
+    process_code: str,
+    include_raw: bool = False,
+) -> dict[str, Any]:
+    """根据 processCode 获取钉钉审批表单的详细 schema。
+
+    参数：
+        process_code:
+            审批表单的唯一码，通常以 PROC- 开头。
+            可先调用 dingtalk_list_user_visible_approval_templates 获取。
+        include_raw:
+            是否附带钉钉返回的原始 schema 字段，默认 False。
+
+    返回：
+        success、processCode、name、memo、status、icon、创建人、时间，
+        以及 controls 控件列表。每个控件包含：
+        componentName、id、label、bizAlias、required、placeholder、
+        options、unit、format、align、tableViewMode、children。
+
+    所需权限：
+        工作流模板读权限（Workflow.Form.Read）。
+    """
+    process_code = process_code.strip()
+
+    if not process_code:
+        raise ValueError("process_code 不能为空")
+
+    data = await dingtalk_request(
+        "GET",
+        FORM_SCHEMA_PATH,
+        params={"processCode": process_code},
+    )
+
+    result = data.get("result")
+    if not isinstance(result, dict):
+        raise RuntimeError(f"钉钉返回结果格式异常：{data}")
+
+    schema_content = result.get("schemaContent")
+    if not isinstance(schema_content, dict):
+        schema_content = {}
+
+    raw_items = schema_content.get("items") or []
+    if not isinstance(raw_items, list):
+        raise RuntimeError(
+            f"钉钉返回的 schema items 格式异常：{data}"
+        )
+
+    controls = [
+        normalize_schema_control(
+            item,
+            include_raw=include_raw,
+        )
+        for item in raw_items
+    ]
+
+    normalized: dict[str, Any] = {
+        "success": True,
+        "processCode": result.get("formCode") or process_code,
+        "name": result.get("name") or "",
+        "memo": result.get("memo") or "",
+        "status": result.get("status") or "",
+        "icon": result.get("icon") or "",
+        "creatorUserId": result.get("creatorUserId") or "",
+        "gmtCreate": result.get("gmtCreate") or "",
+        "gmtModified": result.get("gmtModified") or "",
+        "formCode": result.get("formCode") or "",
+        "formUuid": result.get("formUuid") or "",
+        "appUuid": result.get("appUuid") or "",
+        "schemaTitle": schema_content.get("title") or "",
+        "schemaIcon": schema_content.get("icon") or "",
+        "controls": controls,
+        "controlCount": len(controls),
+    }
+
+    if include_raw:
+        normalized["raw"] = result
+
+    return normalized
 
 
 if __name__ == "__main__":

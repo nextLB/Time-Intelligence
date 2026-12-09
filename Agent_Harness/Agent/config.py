@@ -97,6 +97,12 @@ SYSTEM_PROMPT = (
     "提交、设置默认身份时，先调用 dingtalk_search_user_by_name 搜索 userId；"
     "拿到 userId 后再调用 dingtalk_get_user_detail 获取姓名和部门 ID。"
     "搜索结果可能有多人，先让用户确认是哪一位，再执行查询、提交或设置身份。"
+    "9、钉钉审批模板与表单：当用户询问“有哪些审批模板/表单”，"
+    "或要看某个模板的表单字段/样式时，调用 "
+    "dingtalk_list_user_visible_approval_templates；需要详细 schema 时"
+    "再调用 dingtalk_get_approval_form_schema（只接受 processCode）。"
+    "用户要求保存表单时，在 schema 工具里设置 save=true；"
+    "用户要求完整详细模式时设置 detail_mode=full。"
 )
 
 
@@ -318,6 +324,14 @@ DINGTALK_QUERY_TIMEOUT = _env_int("DINGTALK_QUERY_TIMEOUT", 180)
 
 # 待审批查询默认回溯天数（1-120）
 DINGTALK_PENDING_DAYS = _env_int("DINGTALK_PENDING_DAYS", 30)
+
+# 钉钉审批表单 schema 的引擎侧导出目录
+DINGTALK_FORM_EXPORT_DIR = Path(
+    os.getenv(
+        "DINGTALK_FORM_EXPORT_DIR",
+        r"D:\Agent\Datasets\DingTalk\Approval_Forms",
+    )
+)
 
 
 

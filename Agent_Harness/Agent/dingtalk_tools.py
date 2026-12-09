@@ -19,7 +19,9 @@ import asyncio
 import json
 import logging
 import os
+import re
 import threading
+from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import tool
@@ -27,6 +29,7 @@ from langchain_core.tools import tool
 from config import (
     DINGTALK_CLIENT_ID,
     DINGTALK_CLIENT_SECRET,
+    DINGTALK_FORM_EXPORT_DIR,
     DINGTALK_ORIGINATOR_USER_ID,
     DINGTALK_PENDING_DAYS,
     DINGTALK_QUERY_TIMEOUT,
@@ -113,6 +116,50 @@ def _compact_form_values(values) -> list[dict]:
             "name": item.get("name") or "",
             "value": value,
         })
+
+    return compact
+
+
+def _compact_schema_controls(controls) -> list[dict]:
+    """精简表单 schema 控件，避免完整选项/原始字段撑大上下文。"""
+    if not isinstance(controls, list):
+        return []
+
+    compact: list[dict] = []
+
+    for control in controls:
+        if not isinstance(control, dict):
+            continue
+
+        options = control.get("options") or []
+        if not isinstance(options, list):
+            options = []
+
+        item: dict = {
+            "componentName": control.get("componentName") or "",
+            "id": control.get("id") or "",
+            "label": control.get("label") or "",
+            "bizAlias": control.get("bizAlias") or "",
+            "required": bool(control.get("required")),
+            "placeholder": control.get("placeholder") or "",
+            "options": options[:30],
+            "unit": control.get("unit") or "",
+            "format": control.get("format") or "",
+            "align": control.get("align") or "",
+            "tableViewMode": control.get("tableViewMode") or "",
+        }
+
+        if len(options) > 30:
+            item["optionsTruncated"] = True
+
+        if control.get("text"):
+            item["text"] = control["text"]
+
+        children = control.get("children")
+        if isinstance(children, list) and children:
+            item["children"] = _compact_schema_controls(children)
+
+        compact.append(item)
 
     return compact
 
@@ -927,3 +974,326 @@ def dingtalk_get_user_detail(
         "name": result.get("name") or "",
         "departmentIds": department_ids,
     })
+
+
+# ============================================================
+# 工具：查询用户可见的审批模板
+# ============================================================
+
+@tool
+def dingtalk_list_user_visible_approval_templates(
+    user_id: str = "",
+    max_results: int = 100,
+    next_token: int = 0,
+    display_limit: int = 30,
+) -> str:
+    """查询指定钉钉用户可见的全部审批模板。
+
+    当用户问“我有哪些审批模板”“企业有哪些审批表单”
+    “查一下这个账号可用的审批模板”等时调用。
+
+    参数说明：
+    - user_id：钉钉 userId。留空时查询企业全部模板；
+      要查询某个用户的可见模板时，传该用户的钉钉 userId。
+    - max_results：每页数量，范围 1-100，默认 100。
+    - next_token：起始分页游标，默认 0；工具会自动翻页取完。
+    - display_limit：最多返回多少条给模型展示，默认 30；
+      工具仍会查询全部模板，count 是总数，超过时 truncated=true，
+      并在 message 中说明“共多少条、当前展示前多少条”。
+
+    返回：
+    success、userId、count、items、truncated、message、pageCount、scope。
+    """
+    user_id = str(user_id or "").strip()
+
+    try:
+        max_results = int(max_results)
+        next_token = int(next_token)
+        display_limit = int(display_limit)
+    except (TypeError, ValueError):
+        return _json_result({
+            "success": False,
+            "error": (
+                "max_results / next_token / display_limit "
+                "必须是整数"
+            ),
+        })
+
+    if not 1 <= max_results <= 100:
+        return _json_result({
+            "success": False,
+            "error": "max_results 必须在 1 到 100 之间",
+        })
+
+    if next_token < 0:
+        return _json_result({
+            "success": False,
+            "error": "next_token 不能小于 0",
+        })
+
+    if not 1 <= display_limit <= 100:
+        return _json_result({
+            "success": False,
+            "error": "display_limit 必须在 1 到 100 之间",
+        })
+
+    if not DINGTALK_CLIENT_ID or not DINGTALK_CLIENT_SECRET:
+        return _json_result({
+            "success": False,
+            "error": (
+                "钉钉应用未配置：请检查 config.py 或 .env 中的 "
+                "DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET。"
+            ),
+        })
+
+    _prepare_env()
+    mcp_tools = _load_mcp_module()
+
+    try:
+        result = _run_async(
+            mcp_tools.dingtalk_list_user_visible_approval_templates(
+                user_id=user_id,
+                max_results=max_results,
+                next_token=next_token,
+                include_raw=False,
+            ),
+            timeout=DINGTALK_QUERY_TIMEOUT,
+        )
+    except Exception as exc:
+        logger.exception(
+            "查询钉钉审批模板失败 "
+            f"user_id={user_id or '企业全部'}"
+        )
+        return _json_result({
+            "success": False,
+            "error": f"查询钉钉审批模板失败：{exc}",
+        })
+
+    items = result.get("items") if isinstance(result, dict) else None
+
+    if not isinstance(items, list):
+        items = []
+
+    display_items: list[dict] = []
+
+    for item in items[:display_limit]:
+        if not isinstance(item, dict):
+            continue
+
+        display_items.append({
+            "name": item.get("name") or "",
+            "processCode": item.get("processCode") or "",
+            "dirName": item.get("dirName") or "",
+            "url": item.get("url") or "",
+        })
+
+    total = len(items)
+    truncated = total > len(display_items)
+
+    if truncated:
+        message = (
+            f"共 {total} 个审批模板，"
+            f"这里展示前 {len(display_items)} 个。"
+        )
+    else:
+        message = f"共 {total} 个审批模板。"
+
+    logger.info(
+        "钉钉审批模板查询成功 "
+        f"user_id={user_id or '企业全部'} "
+        f"count={total} displayed={len(display_items)}"
+    )
+
+    return _json_result({
+        "success": True,
+        "userId": (
+            result.get("userId")
+            if isinstance(result, dict)
+            else None
+        ) or (user_id or None),
+        "count": total,
+        "items": display_items,
+        "truncated": truncated,
+        "message": message,
+        "pageCount": (
+            result.get("pageCount")
+            if isinstance(result, dict)
+            else None
+        ),
+        "scope": (
+            result.get("scope")
+            if isinstance(result, dict)
+            else None
+        ) or {
+            "userId": user_id or None,
+            "maxResults": max_results,
+            "startNextToken": next_token,
+        },
+    })
+
+
+# ============================================================
+# 工具：查询审批表单详细 schema
+# ============================================================
+
+@tool
+def dingtalk_get_approval_form_schema(
+    process_code: str,
+    detail_mode: str = "compact",
+    save: bool = False,
+    save_dir: str = "",
+) -> str:
+    """根据 processCode 获取钉钉审批表单的 schema。
+
+    当用户说“看看这个审批表单的字段/样式”
+    “MCP联调测试一的表单结构是什么”等时调用。
+    只接受 processCode；如果不知道，先调用
+    dingtalk_list_user_visible_approval_templates 查模板列表。
+
+    参数说明：
+    - process_code：审批模板 processCode，通常以 PROC- 开头。
+    - detail_mode：
+        "compact"（默认）：精简模式，只保留关键控件字段；
+        "full"：完整详细模式，包含更多字段和 raw 原始数据。
+    - save：是否把表单 schema 保存到引擎侧指定目录；
+      用户在对话里明确说“保存/不保存”时使用。
+      保存的是本次获取到的 schema；需要包含 raw 原始字段时，
+      请同时设置 detail_mode="full"。
+    - save_dir：保存目录；留空时使用 config.py 的
+      DINGTALK_FORM_EXPORT_DIR。相对路径会拼到该目录下。
+
+    返回：
+    success、processCode、name、memo、status、controlCount、controls；
+    detail_mode="full" 时还包含完整字段和 raw；
+    save=true 时返回 saved、savedPath；保存失败时返回 saveError。
+    """
+    process_code = str(process_code or "").strip()
+    detail_mode = str(detail_mode or "compact").strip().lower()
+    save_dir = str(save_dir or "").strip()
+
+    if not process_code:
+        return _json_result({
+            "success": False,
+            "error": "process_code 不能为空",
+        })
+
+    if detail_mode not in ("compact", "full"):
+        return _json_result({
+            "success": False,
+            "error": "detail_mode 只能为 compact 或 full",
+        })
+
+    if not DINGTALK_CLIENT_ID or not DINGTALK_CLIENT_SECRET:
+        return _json_result({
+            "success": False,
+            "error": (
+                "钉钉应用未配置：请检查 config.py 或 .env 中的 "
+                "DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET。"
+            ),
+        })
+
+    _prepare_env()
+    mcp_tools = _load_mcp_module()
+
+    try:
+        result = _run_async(
+            mcp_tools.dingtalk_get_approval_form_schema(
+                process_code=process_code,
+                include_raw=(detail_mode == "full"),
+            ),
+            timeout=DINGTALK_TIMEOUT + 60,
+        )
+    except Exception as exc:
+        logger.exception(
+            "查询钉钉审批表单 schema 失败 "
+            f"process_code={process_code}"
+        )
+        return _json_result({
+            "success": False,
+            "error": f"查询钉钉审批表单 schema 失败：{exc}",
+        })
+
+    if not isinstance(result, dict):
+        return _json_result({
+            "success": False,
+            "error": "钉钉审批表单 schema 返回格式异常",
+        })
+
+    saved = False
+    saved_path = ""
+    save_error = ""
+
+    if save:
+        try:
+            if save_dir:
+                target_dir = Path(save_dir).expanduser()
+                if not target_dir.is_absolute():
+                    target_dir = DINGTALK_FORM_EXPORT_DIR / target_dir
+            else:
+                target_dir = DINGTALK_FORM_EXPORT_DIR
+
+            target_dir.mkdir(parents=True, exist_ok=True)
+
+            safe_code = re.sub(
+                r"[^0-9A-Za-z_.-]",
+                "_",
+                process_code,
+            ).strip("._") or "form"
+
+            file_path = target_dir / f"{safe_code}.json"
+            file_path.write_text(
+                json.dumps(
+                    result,
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
+            saved = True
+            saved_path = str(file_path)
+        except Exception as exc:
+            logger.exception(
+                "保存钉钉审批表单 schema 失败 "
+                f"process_code={process_code} "
+                f"save_dir={save_dir or DINGTALK_FORM_EXPORT_DIR}"
+            )
+            save_error = str(exc)
+
+    if detail_mode == "compact":
+        controls = _compact_schema_controls(
+            result.get("controls") or []
+        )
+
+        payload: dict = {
+            "success": True,
+            "processCode": result.get("processCode") or process_code,
+            "name": result.get("name") or "",
+            "memo": result.get("memo") or "",
+            "status": result.get("status") or "",
+            "formCode": result.get("formCode") or "",
+            "formUuid": result.get("formUuid") or "",
+            "schemaTitle": result.get("schemaTitle") or "",
+            "controlCount": result.get("controlCount") or len(controls),
+            "controls": controls,
+        }
+    else:
+        payload = {"success": True, **result}
+
+    payload["detailMode"] = detail_mode
+
+    if save:
+        payload["saved"] = saved
+        payload["savedPath"] = saved_path
+
+        if save_error:
+            payload["saveError"] = save_error
+
+    logger.info(
+        "钉钉审批表单 schema 查询成功 "
+        f"process_code={process_code} "
+        f"detail_mode={detail_mode} "
+        f"saved={saved}"
+    )
+
+    return _json_result(payload)

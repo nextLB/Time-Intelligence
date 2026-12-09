@@ -670,6 +670,13 @@ class AgentEngine:
                 "account_id": new_account["account_id"],
                 "email": new_account["email"],
                 "username": new_account["username"],
+                "dingtalk_user_id": new_account.get(
+                    "dingtalk_user_id",
+                    "",
+                ),
+                "dingtalk_dept_id": int(
+                    new_account.get("dingtalk_dept_id") or 0
+                ),
             },
         )
 
@@ -742,6 +749,13 @@ class AgentEngine:
                 "account_id": new_account["account_id"],
                 "email": new_account["email"],
                 "username": new_account["username"],
+                "dingtalk_user_id": new_account.get(
+                    "dingtalk_user_id",
+                    "",
+                ),
+                "dingtalk_dept_id": int(
+                    new_account.get("dingtalk_dept_id") or 0
+                ),
             },
         )
 
@@ -877,6 +891,103 @@ class AgentEngine:
             },
         )
 
+    def _apply_connect_dingtalk_identity(
+        self,
+        conn: socket.socket,
+        request: dict,
+        account: dict,
+    ) -> dict | None:
+        """把 connect 请求里的钉钉身份保存到账号。
+
+        请求中未出现的字段保持账号原值；出现的字段按新值保存，
+        空字符串 / 0 表示清除。保存失败返回 None。
+        """
+        has_user_id = "dingtalk_user_id" in request
+        has_dept_id = "dingtalk_dept_id" in request
+
+        if not has_user_id and not has_dept_id:
+            return account
+
+        if has_user_id:
+            new_user_id = str(
+                request.get("dingtalk_user_id") or ""
+            ).strip()
+        else:
+            new_user_id = str(
+                account.get("dingtalk_user_id") or ""
+            )
+
+        if has_dept_id:
+            try:
+                new_dept_id = int(
+                    request.get("dingtalk_dept_id") or 0
+                )
+            except (TypeError, ValueError):
+                _send_event(
+                    conn,
+                    {
+                        "type": "connect_failed",
+                        "message": "部门 ID 必须是非负整数",
+                    },
+                )
+                return None
+
+            if new_dept_id < 0:
+                _send_event(
+                    conn,
+                    {
+                        "type": "connect_failed",
+                        "message": "部门 ID 必须是非负整数",
+                    },
+                )
+                return None
+        else:
+            new_dept_id = int(
+                account.get("dingtalk_dept_id") or 0
+            )
+
+        if self.auth is not None:
+            try:
+                self.auth.update_dingtalk_identity(
+                    account["account_id"],
+                    new_user_id,
+                    new_dept_id,
+                )
+            except Exception:
+                logger.exception("保存钉钉身份失败")
+                _send_event(
+                    conn,
+                    {
+                        "type": "connect_failed",
+                        "message": "保存钉钉身份失败，请稍后重试",
+                    },
+                )
+                return None
+
+        account["dingtalk_user_id"] = new_user_id
+        account["dingtalk_dept_id"] = new_dept_id
+
+        return account
+
+    def _make_dingtalk_identity_saver(self, account: dict):
+        """构造会话内修改钉钉身份时的持久化回调。"""
+        def saver(
+            account_id: int,
+            user_id: str,
+            dept_id: int,
+        ) -> None:
+            if self.auth is not None:
+                self.auth.update_dingtalk_identity(
+                    account_id,
+                    user_id,
+                    dept_id,
+                )
+
+            account["dingtalk_user_id"] = user_id
+            account["dingtalk_dept_id"] = dept_id
+
+        return saver
+
     def _handle_connect(
         self,
         conn: socket.socket,
@@ -924,6 +1035,15 @@ class AgentEngine:
         else:
             model = model.strip()
 
+        account = self._apply_connect_dingtalk_identity(
+            conn,
+            request,
+            account,
+        )
+
+        if account is None:
+            return None
+
         user_id = None
 
         try:
@@ -934,6 +1054,9 @@ class AgentEngine:
                 self._make_sender(conn, user_id),
                 model,
                 account,
+                dingtalk_identity_saver=(
+                    self._make_dingtalk_identity_saver(account)
+                ),
             )
         except Exception as exc:
             logger.exception("创建用户会话失败")
@@ -989,6 +1112,8 @@ class AgentEngine:
                 "model": model,
                 "conversation_id": new_session.conversation_id,
                 "title": new_session.conversation_title,
+                "dingtalk_user_id": new_session.dingtalk_user_id,
+                "dingtalk_dept_id": new_session.dingtalk_dept_id,
             },
         )
 

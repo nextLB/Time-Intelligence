@@ -23,6 +23,8 @@ from config import (
     CLIENT_CONFIRM_TIMEOUT,
     CLIENT_TOOL_MAX_OUTPUT_CHARS,
     CLIENT_TOOL_TIMEOUT,
+    DINGTALK_ORIGINATOR_DEPT_ID,
+    DINGTALK_ORIGINATOR_USER_ID,
     HISTORY_ENABLED,
     HISTORY_ROOT_DIR,
     MAX_TOOL_ROUNDS,
@@ -65,6 +67,9 @@ class UserSession:
         sender: Callable[[dict], bool],
         model: str,
         account: dict,
+        dingtalk_identity_saver: (
+            Callable[[int, str, int], None] | None
+        ) = None,
     ):
         if not account or "account_id" not in account:
             raise ValueError("账号信息缺失")
@@ -83,6 +88,23 @@ class UserSession:
                 str(account.get("username") or "user"),
             )
         )
+
+        # 当前账号保存的默认钉钉身份；空值表示使用 config 默认。
+        self.dingtalk_user_id = str(
+            account.get("dingtalk_user_id") or ""
+        ).strip()
+
+        try:
+            self.dingtalk_dept_id = int(
+                account.get("dingtalk_dept_id") or 0
+            )
+        except (TypeError, ValueError):
+            self.dingtalk_dept_id = 0
+
+        if self.dingtalk_dept_id < 0:
+            self.dingtalk_dept_id = 0
+
+        self._dingtalk_identity_saver = dingtalk_identity_saver
         self.alive = True
         self.messages: list[BaseMessage] = []
         self.llm = ChatOpenAI(
@@ -158,6 +180,99 @@ class UserSession:
             "type": "response_delta",
             "text": text,
         })
+
+    # --------------------------------------------------------
+    # 钉钉默认身份
+    # --------------------------------------------------------
+
+    def resolve_dingtalk_user_id(self, explicit: str = "") -> str:
+        """按“显式参数 > 账号保存值 > config 默认值”解析 userId。"""
+        explicit = str(explicit or "").strip()
+
+        if explicit:
+            return explicit
+
+        if self.dingtalk_user_id:
+            return self.dingtalk_user_id
+
+        return DINGTALK_ORIGINATOR_USER_ID
+
+    def resolve_dingtalk_dept_id(self, explicit: int = 0) -> int:
+        """按“显式参数 > 账号保存值 > config 默认值”解析部门 ID。"""
+        try:
+            explicit = int(explicit or 0)
+        except (TypeError, ValueError):
+            explicit = 0
+
+        if explicit > 0:
+            return explicit
+
+        if self.dingtalk_dept_id > 0:
+            return self.dingtalk_dept_id
+
+        return DINGTALK_ORIGINATOR_DEPT_ID
+
+    def set_dingtalk_identity(
+        self,
+        user_id: str = "",
+        dept_id: int = 0,
+        clear: bool = False,
+    ) -> dict:
+        """更新当前账号默认使用的钉钉身份并持久化。"""
+        user_id = str(user_id or "").strip()
+
+        try:
+            dept_id = int(dept_id or 0)
+        except (TypeError, ValueError):
+            raise ValueError("部门 ID 必须是整数")
+
+        if dept_id < 0:
+            raise ValueError("部门 ID 必须是非负整数")
+
+        if clear:
+            self.dingtalk_user_id = ""
+            self.dingtalk_dept_id = 0
+        else:
+            if not user_id and dept_id <= 0:
+                raise ValueError("请至少提供 userId 或部门 ID")
+
+            if user_id:
+                self.dingtalk_user_id = user_id
+
+            if dept_id > 0:
+                self.dingtalk_dept_id = dept_id
+
+        self.account["dingtalk_user_id"] = self.dingtalk_user_id
+        self.account["dingtalk_dept_id"] = self.dingtalk_dept_id
+
+        persisted = True
+
+        if self._dingtalk_identity_saver is not None:
+            try:
+                self._dingtalk_identity_saver(
+                    self.account_id,
+                    self.dingtalk_user_id,
+                    self.dingtalk_dept_id,
+                )
+            except Exception:
+                persisted = False
+                logger.exception(
+                    f"user_id={self.user_id} 保存钉钉身份失败"
+                )
+
+        result = {
+            "dingtalk_user_id": self.dingtalk_user_id,
+            "dingtalk_dept_id": self.dingtalk_dept_id,
+            "persisted": persisted,
+        }
+
+        self.send({
+            "type": "dingtalk_identity_updated",
+            "dingtalk_user_id": self.dingtalk_user_id,
+            "dingtalk_dept_id": self.dingtalk_dept_id,
+        })
+
+        return result
 
     # --------------------------------------------------------
     # 历史会话

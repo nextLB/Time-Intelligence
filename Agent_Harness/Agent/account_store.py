@@ -112,6 +112,8 @@ class AccountStore:
                     password_salt TEXT NOT NULL,
                     password_iterations INTEGER NOT NULL,
                     history_key TEXT NOT NULL DEFAULT '',
+                    dingtalk_user_id TEXT NOT NULL DEFAULT '',
+                    dingtalk_dept_id INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL,
                     last_login_at INTEGER
                 );
@@ -145,6 +147,22 @@ class AccountStore:
                     """
                     ALTER TABLE accounts
                     ADD COLUMN history_key TEXT NOT NULL DEFAULT ''
+                    """
+                )
+
+            if "dingtalk_user_id" not in columns:
+                self._conn.execute(
+                    """
+                    ALTER TABLE accounts
+                    ADD COLUMN dingtalk_user_id TEXT NOT NULL DEFAULT ''
+                    """
+                )
+
+            if "dingtalk_dept_id" not in columns:
+                self._conn.execute(
+                    """
+                    ALTER TABLE accounts
+                    ADD COLUMN dingtalk_dept_id INTEGER NOT NULL DEFAULT 0
                     """
                 )
 
@@ -266,6 +284,8 @@ class AccountStore:
             "email": email,
             "username": username,
             "history_key": history_key,
+            "dingtalk_user_id": "",
+            "dingtalk_dept_id": 0,
             "created_at": now,
             "last_login_at": None,
         }
@@ -326,6 +346,29 @@ class AccountStore:
             self._conn.execute(
                 "UPDATE accounts SET last_login_at = ? WHERE id = ?",
                 (int(time.time()), account_id),
+            )
+            self._conn.commit()
+
+    def update_dingtalk_identity(
+        self,
+        account_id: int,
+        dingtalk_user_id: str,
+        dingtalk_dept_id: int,
+    ) -> None:
+        """保存账号默认使用的钉钉 userId / 部门 ID。"""
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE accounts
+                SET dingtalk_user_id = ?,
+                    dingtalk_dept_id = ?
+                WHERE id = ?
+                """,
+                (
+                    dingtalk_user_id,
+                    dingtalk_dept_id,
+                    account_id,
+                ),
             )
             self._conn.commit()
 

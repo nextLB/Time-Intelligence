@@ -27,6 +27,11 @@ class QWidget;
 // 界面控件的引用集合，供控制器绑定和事件处理使用
 struct BackendUiRefs {
     QLineEdit *skKeyInput = nullptr;
+
+    // 连接设置中的钉钉默认身份（可为空）
+    QLineEdit *dingtalkUserIdInput = nullptr;
+    QLineEdit *dingtalkDeptIdInput = nullptr;
+
     QPushButton *loadKeyButton = nullptr;
     QPushButton *connectButton = nullptr;
     QPushButton *disconnectButton = nullptr;

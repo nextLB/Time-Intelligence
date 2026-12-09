@@ -92,9 +92,13 @@ private:
 
 // connect：建立模型会话。sk-key 为用户输入的 DeepSeek API Key。
 // conversationId 非空时，表示连接后继续该历史会话。
+// dingtalkUserId / dingtalkDeptId 为当前账号保存的钉钉默认身份；
+// 空字符串 / 0 表示清除保存值，改用引擎默认。
 QJsonObject makeConnectRequest(
     const QString &skKey,
-    const QString &conversationId = QString()
+    const QString &conversationId = QString(),
+    const QString &dingtalkUserId = QString(),
+    int dingtalkDeptId = 0
 );
 
 // chat：发送一条纯文本消息。

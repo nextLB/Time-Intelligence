@@ -15,6 +15,7 @@
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QIntValidator>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
@@ -1000,6 +1001,56 @@ void MainWindow::buildConnectionDialog()
 
     connectionStatusLabel->setObjectName("connectionStatusLabel");
 
+    auto *dingtalkHintLabel = new QLabel(
+        "钉钉身份（可选，连接时保存；留空使用引擎默认）",
+        m_connectionDialog
+    );
+
+    dingtalkHintLabel->setObjectName("connectionHintLabel");
+
+    auto *dingtalkUserIdLabel = new QLabel(
+        "钉钉 userId",
+        m_connectionDialog
+    );
+
+    dingtalkUserIdLabel->setObjectName("connectionFieldLabel");
+
+    auto *dingtalkUserIdInput = new QLineEdit(
+        m_connectionDialog
+    );
+
+    dingtalkUserIdInput->setObjectName("dingtalkUserIdInput");
+    dingtalkUserIdInput->setPlaceholderText(
+        "钉钉 userId（留空使用引擎默认）"
+    );
+    dingtalkUserIdInput->setFixedHeight(34);
+    dingtalkUserIdInput->setClearButtonEnabled(true);
+
+    auto *dingtalkDeptIdLabel = new QLabel(
+        "部门 ID",
+        m_connectionDialog
+    );
+
+    dingtalkDeptIdLabel->setObjectName("connectionFieldLabel");
+
+    auto *dingtalkDeptIdInput = new QLineEdit(
+        m_connectionDialog
+    );
+
+    dingtalkDeptIdInput->setObjectName("dingtalkDeptIdInput");
+    dingtalkDeptIdInput->setPlaceholderText(
+        "部门 ID（留空使用引擎默认）"
+    );
+    dingtalkDeptIdInput->setFixedHeight(34);
+    dingtalkDeptIdInput->setClearButtonEnabled(true);
+    dingtalkDeptIdInput->setValidator(
+        new QIntValidator(
+            0,
+            2147483647,
+            dingtalkDeptIdInput
+        )
+    );
+
     auto *closeButton = new QPushButton(
         "关闭",
         m_connectionDialog
@@ -1018,7 +1069,12 @@ void MainWindow::buildConnectionDialog()
     grid->addWidget(loadKeyButton, 1, 0);
     grid->addWidget(connectButton, 1, 1);
     grid->addWidget(disconnectButton, 1, 2);
-    grid->addWidget(connectionStatusLabel, 2, 0, 1, 3);
+    grid->addWidget(dingtalkHintLabel, 2, 0, 1, 3);
+    grid->addWidget(dingtalkUserIdLabel, 3, 0);
+    grid->addWidget(dingtalkUserIdInput, 3, 1, 1, 2);
+    grid->addWidget(dingtalkDeptIdLabel, 4, 0);
+    grid->addWidget(dingtalkDeptIdInput, 4, 1, 1, 2);
+    grid->addWidget(connectionStatusLabel, 5, 0, 1, 3);
 
     layout->addWidget(titleLabel);
     layout->addLayout(grid);
@@ -1035,6 +1091,8 @@ void MainWindow::buildConnectionDialog()
 
     // 原连接面板控件保持同一对象，BackendController 的信号绑定不受影响。
     m_ui.skKeyInput = skKeyInput;
+    m_ui.dingtalkUserIdInput = dingtalkUserIdInput;
+    m_ui.dingtalkDeptIdInput = dingtalkDeptIdInput;
     m_ui.loadKeyButton = loadKeyButton;
     m_ui.connectButton = connectButton;
     m_ui.disconnectButton = disconnectButton;

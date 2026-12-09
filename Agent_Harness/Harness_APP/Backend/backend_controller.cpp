@@ -1041,6 +1041,38 @@ void BackendController::onConnectClicked()
         return;
     }
 
+    // 钉钉默认身份：留空表示清除账号保存值，改用引擎默认。
+    const QString dingtalkUserId =
+        m_ui.dingtalkUserIdInput
+            ? m_ui.dingtalkUserIdInput->text().trimmed()
+            : QString();
+
+    const QString deptText =
+        m_ui.dingtalkDeptIdInput
+            ? m_ui.dingtalkDeptIdInput->text().trimmed()
+            : QString();
+
+    int dingtalkDeptId = 0;
+
+    if (!deptText.isEmpty()) {
+        bool ok = false;
+        dingtalkDeptId = deptText.toInt(&ok);
+
+        if (!ok || dingtalkDeptId < 0) {
+            QMessageBox::warning(
+                m_ui.connectionDialog,
+                QStringLiteral("连接设置"),
+                QStringLiteral("部门 ID 必须是非负整数")
+            );
+
+            if (m_ui.dingtalkDeptIdInput) {
+                m_ui.dingtalkDeptIdInput->setFocus();
+            }
+
+            return;
+        }
+    }
+
     // 未连接时浏览过的历史对话：连接后继续它。
     // 只续接列表中真实存在的会话；新建但尚未落盘的空对话
     // 不传 conversation_id，让引擎创建新会话。
@@ -1080,7 +1112,12 @@ void BackendController::onConnectClicked()
     m_ui.userIdLabel->setText("连接中");
 
     sendRequest(
-        makeConnectRequest(skKey, continueConversationId)
+        makeConnectRequest(
+            skKey,
+            continueConversationId,
+            dingtalkUserId,
+            dingtalkDeptId
+        )
     );
 
     fprintf(stdout, "[Harness] Connecting model session...\n");
@@ -2242,13 +2279,24 @@ void BackendController::onToolConfirmRequest(
     const bool isDingTalkSubmit =
         toolName == "dingtalk_submit_test_form_one";
 
+    const bool isDingTalkApprovalAction =
+        toolName == "dingtalk_execute_approval_task";
+
     if (QAbstractButton *yesButton =
             box.button(QMessageBox::Yes)) {
-        yesButton->setText(
-            isDingTalkSubmit
-                ? QStringLiteral("确认提交")
-                : QStringLiteral("允许")
-        );
+        if (isDingTalkSubmit) {
+            yesButton->setText(
+                QStringLiteral("确认提交")
+            );
+        } else if (isDingTalkApprovalAction) {
+            yesButton->setText(
+                QStringLiteral("确认执行")
+            );
+        } else {
+            yesButton->setText(
+                QStringLiteral("允许")
+            );
+        }
     }
 
     if (QAbstractButton *noButton =

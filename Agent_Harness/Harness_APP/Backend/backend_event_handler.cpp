@@ -352,6 +352,14 @@ void setBackendUiUnauthenticated(
         ui.registerCodeInput->clear();
     }
 
+    if (ui.dingtalkUserIdInput) {
+        ui.dingtalkUserIdInput->clear();
+    }
+
+    if (ui.dingtalkDeptIdInput) {
+        ui.dingtalkDeptIdInput->clear();
+    }
+
     if (ui.profileDialog) {
         ui.profileDialog->hide();
     }
@@ -498,6 +506,25 @@ void handleBackendEvent(
         state.displayMessages = QJsonArray();
 
         setBackendUiDisconnected(ui, state);
+
+        // 用账号保存的钉钉默认身份预填连接设置。
+        if (ui.dingtalkUserIdInput) {
+            ui.dingtalkUserIdInput->setText(
+                event.value("dingtalk_user_id").toString()
+            );
+        }
+
+        if (ui.dingtalkDeptIdInput) {
+            const int deptId =
+                event.value("dingtalk_dept_id").toInt(0);
+
+            ui.dingtalkDeptIdInput->setText(
+                deptId > 0
+                    ? QString::number(deptId)
+                    : QString()
+            );
+        }
+
         showChatPage(ui);
         setAuthStatus(ui, QString());
         setAuthControlsEnabled(ui, state);
@@ -619,6 +646,29 @@ void handleBackendEvent(
     }
 
     // --------------------------------------------------------
+    // 0.5 钉钉默认身份更新
+    // --------------------------------------------------------
+
+    else if (eventType == "dingtalk_identity_updated") {
+        if (ui.dingtalkUserIdInput) {
+            ui.dingtalkUserIdInput->setText(
+                event.value("dingtalk_user_id").toString()
+            );
+        }
+
+        if (ui.dingtalkDeptIdInput) {
+            const int deptId =
+                event.value("dingtalk_dept_id").toInt(0);
+
+            ui.dingtalkDeptIdInput->setText(
+                deptId > 0
+                    ? QString::number(deptId)
+                    : QString()
+            );
+        }
+    }
+
+    // --------------------------------------------------------
     // 1. 连接建立
     // --------------------------------------------------------
 
@@ -638,6 +688,23 @@ void handleBackendEvent(
             event.value("conversation_id").toString();
         state.currentConversationTitle =
             event.value("title").toString("新对话");
+
+        if (ui.dingtalkUserIdInput) {
+            ui.dingtalkUserIdInput->setText(
+                event.value("dingtalk_user_id").toString()
+            );
+        }
+
+        if (ui.dingtalkDeptIdInput) {
+            const int deptId =
+                event.value("dingtalk_dept_id").toInt(0);
+
+            ui.dingtalkDeptIdInput->setText(
+                deptId > 0
+                    ? QString::number(deptId)
+                    : QString()
+            );
+        }
 
         const int accountId =
             event.value("account_id").toInt(0);

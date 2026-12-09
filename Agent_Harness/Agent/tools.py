@@ -7,7 +7,12 @@ from datetime import datetime
 from langchain_core.tools import tool
 
 from config import WEB_SEARCH_ENABLED
-from dingtalk_tools import dingtalk_submit_test_form_one
+from dingtalk_tools import (
+    dingtalk_execute_approval_task,
+    dingtalk_list_pending_approvals,
+    dingtalk_set_identity,
+    dingtalk_submit_test_form_one,
+)
 from tools_registry import ToolRegistry
 from web_tools import fetch_page, web_search
 
@@ -49,8 +54,23 @@ def create_default_registry() -> ToolRegistry:
     registry.register(get_current_datetime, executor="local")
     registry.register(run_windows_command, executor="client")
 
-    # 钉钉审批工具：引擎侧调用，执行前由 App 弹窗确认
-    registry.register(dingtalk_submit_test_form_one, executor="local")
+    # 钉钉审批工具：引擎侧调用，写操作由 App 弹窗确认
+    registry.register(
+        dingtalk_submit_test_form_one,
+        executor="local",
+    )
+    registry.register(
+        dingtalk_list_pending_approvals,
+        executor="local",
+    )
+    registry.register(
+        dingtalk_execute_approval_task,
+        executor="local",
+    )
+    registry.register(
+        dingtalk_set_identity,
+        executor="local",
+    )
 
     # 联网工具：引擎侧直连搜索 API，不经过客户端
     if WEB_SEARCH_ENABLED:

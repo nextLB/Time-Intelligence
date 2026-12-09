@@ -23,7 +23,9 @@
 
 QJsonObject makeConnectRequest(
     const QString &skKey,
-    const QString &conversationId
+    const QString &conversationId,
+    const QString &dingtalkUserId,
+    int dingtalkDeptId
 )
 {
     QJsonObject request;
@@ -34,6 +36,11 @@ QJsonObject makeConnectRequest(
     if (!conversationId.isEmpty()) {
         request.insert("conversation_id", conversationId);
     }
+
+    // 新客户端始终携带这两个字段：
+    // 空值表示清除账号保存的钉钉身份，改用引擎默认。
+    request.insert("dingtalk_user_id", dingtalkUserId);
+    request.insert("dingtalk_dept_id", dingtalkDeptId);
 
     return request;
 }

@@ -327,6 +327,33 @@ class AuthService:
             f"账号密码已更新：account_id={account_id}"
         )
 
+    def update_dingtalk_identity(
+        self,
+        account_id: int,
+        dingtalk_user_id: str,
+        dingtalk_dept_id: int,
+    ) -> None:
+        """保存账号默认使用的钉钉 userId / 部门 ID。"""
+        user_id = str(dingtalk_user_id or "").strip()
+
+        try:
+            dept_id = int(dingtalk_dept_id or 0)
+        except (TypeError, ValueError):
+            dept_id = 0
+
+        if dept_id < 0:
+            dept_id = 0
+
+        self.store.update_dingtalk_identity(
+            account_id,
+            user_id,
+            dept_id,
+        )
+
+        logger.info(
+            f"账号钉钉身份已更新：account_id={account_id}"
+        )
+
     # --------------------------------------------------------
     # 内部工具
     # --------------------------------------------------------
@@ -371,5 +398,11 @@ class AuthService:
                     account["id"],
                     account["username"],
                 ),
+            ),
+            "dingtalk_user_id": str(
+                account.get("dingtalk_user_id") or ""
+            ).strip(),
+            "dingtalk_dept_id": int(
+                account.get("dingtalk_dept_id") or 0
             ),
         }

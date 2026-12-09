@@ -266,13 +266,22 @@ static QString buildStyleSheet(const ThemeColors &c)
             font-weight: 600;
         }
 
-        QLabel#connectionStatusLabel {
+        QLabel#connectionStatusLabel,
+        QLabel#connectionHintLabel {
             color: {{textMuted}};
             background-color: transparent;
             font-size: 12px;
         }
 
-        QLineEdit#skKeyInput {
+        QLabel#connectionFieldLabel {
+            color: {{textSoft}};
+            background-color: transparent;
+            font-size: 12px;
+        }
+
+        QLineEdit#skKeyInput,
+        QLineEdit#dingtalkUserIdInput,
+        QLineEdit#dingtalkDeptIdInput {
             color: {{textSoft}};
             background-color: {{inputBg}};
             border: 1px solid {{border}};

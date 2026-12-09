@@ -35,7 +35,7 @@ from config import (
     DINGTALK_QUERY_TIMEOUT,
     DINGTALK_TIMEOUT,
 )
-from tool_runtime import current_session
+from tool_runtime import current_session, emit_tool_progress
 
 
 logger = logging.getLogger("agent_engine")
@@ -277,6 +277,8 @@ def dingtalk_submit_test_form_one(
         f"测试说明：{test_note}"
     )
 
+    emit_tool_progress("等待 App 确认提交钉钉审批…")
+
     status = session.request_client_confirmation(
         name="dingtalk_submit_test_form_one",
         title="确认提交钉钉审批",
@@ -300,6 +302,7 @@ def dingtalk_submit_test_form_one(
             ),
         })
 
+    emit_tool_progress("正在提交钉钉审批…")
     _prepare_env()
 
     try:
@@ -325,6 +328,7 @@ def dingtalk_submit_test_form_one(
             "error": f"钉钉审批提交失败：{exc}",
         })
 
+    emit_tool_progress("钉钉审批已提交")
     logger.info(
         "钉钉审批提交成功 "
         f"uid={uid} dept_id={dept_id} "
@@ -427,6 +431,7 @@ def dingtalk_list_pending_approvals(
             ),
         })
 
+    emit_tool_progress("正在查询钉钉待审批…")
     _prepare_env()
 
     try:
@@ -452,6 +457,10 @@ def dingtalk_list_pending_approvals(
 
     if not isinstance(items, list):
         items = []
+
+    emit_tool_progress(
+        f"查询完成，共 {len(items)} 条待审批"
+    )
 
     display_items: list[dict] = []
 
@@ -609,6 +618,8 @@ def dingtalk_execute_approval_task(
         f"审批意见：{remark or '（未填写）'}"
     )
 
+    emit_tool_progress("等待 App 确认审批操作…")
+
     status = session.request_client_confirmation(
         name="dingtalk_execute_approval_task",
         title="确认钉钉审批操作",
@@ -632,6 +643,7 @@ def dingtalk_execute_approval_task(
             ),
         })
 
+    emit_tool_progress("正在执行钉钉审批操作…")
     mcp_tools = _load_mcp_module()
     _prepare_env()
 
@@ -658,6 +670,7 @@ def dingtalk_execute_approval_task(
             "error": f"钉钉审批操作失败：{exc}",
         })
 
+    emit_tool_progress("钉钉审批操作完成")
     logger.info(
         "钉钉审批操作完成 "
         f"process_instance_id={process_instance_id} "
@@ -700,6 +713,8 @@ def dingtalk_set_identity(
             "error": "当前工具不在用户会话上下文中。",
         })
 
+    emit_tool_progress("正在保存钉钉默认身份…")
+
     try:
         result = session.set_dingtalk_identity(
             user_id=user_id,
@@ -725,6 +740,7 @@ def dingtalk_set_identity(
     else:
         message = "钉钉默认身份已更新并保存到当前账号。"
 
+    emit_tool_progress("钉钉默认身份已更新")
     logger.info(
         "钉钉默认身份已更新 "
         f"user_id={session.user_id} "
@@ -816,6 +832,7 @@ def dingtalk_search_user_by_name(
             ),
         })
 
+    emit_tool_progress("正在搜索钉钉用户…")
     _prepare_env()
     mcp_tools = _load_mcp_module()
 
@@ -850,6 +867,9 @@ def dingtalk_search_user_by_name(
         if str(uid).strip()
     ]
 
+    emit_tool_progress(
+        f"搜索完成，共 {len(user_ids)} 个用户"
+    )
     logger.info(
         "钉钉用户搜索成功 "
         f"query_word={query_word!r} "
@@ -929,6 +949,7 @@ def dingtalk_get_user_detail(
             ),
         })
 
+    emit_tool_progress("正在查询钉钉用户详情…")
     _prepare_env()
     mcp_tools = _load_mcp_module()
 
@@ -961,6 +982,7 @@ def dingtalk_get_user_detail(
     if not isinstance(department_ids, list):
         department_ids = []
 
+    emit_tool_progress("钉钉用户详情已获取")
     logger.info(
         "钉钉用户详情查询成功 "
         f"user_id={user_id} "
@@ -1046,6 +1068,7 @@ def dingtalk_list_user_visible_approval_templates(
             ),
         })
 
+    emit_tool_progress("正在查询钉钉审批模板…")
     _prepare_env()
     mcp_tools = _load_mcp_module()
 
@@ -1089,6 +1112,10 @@ def dingtalk_list_user_visible_approval_templates(
 
     total = len(items)
     truncated = total > len(display_items)
+
+    emit_tool_progress(
+        f"查询完成，共 {total} 个审批模板"
+    )
 
     if truncated:
         message = (
@@ -1192,6 +1219,7 @@ def dingtalk_get_approval_form_schema(
             ),
         })
 
+    emit_tool_progress("正在获取钉钉表单结构…")
     _prepare_env()
     mcp_tools = _load_mcp_module()
 
@@ -1288,6 +1316,11 @@ def dingtalk_get_approval_form_schema(
 
         if save_error:
             payload["saveError"] = save_error
+
+    emit_tool_progress(
+        "钉钉表单结构已获取"
+        + ("并已保存" if saved else "")
+    )
 
     logger.info(
         "钉钉审批表单 schema 查询成功 "

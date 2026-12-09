@@ -1916,6 +1916,26 @@ void BackendController::onJsonLineReceived(
         return;
     }
 
+    if (eventType == "engine_status") {
+        onEngineStatus(event);
+        return;
+    }
+
+    if (eventType == "engine_tool_started") {
+        onEngineToolStarted(event);
+        return;
+    }
+
+    if (eventType == "engine_tool_progress") {
+        onEngineToolProgress(event);
+        return;
+    }
+
+    if (eventType == "engine_tool_finished") {
+        onEngineToolFinished(event);
+        return;
+    }
+
     if (eventType == "history_exported") {
         onHistoryExported(event);
         return;
@@ -2314,6 +2334,139 @@ void BackendController::onToolConfirmRequest(
             confirmed
         )
     );
+}
+
+
+void BackendController::onEngineStatus(const QJsonObject &event)
+{
+    if (!m_ui.engineStatusLabel) {
+        return;
+    }
+
+    const QString phase = event.value("phase").toString();
+    const QString text = event.value("text").toString();
+
+    if (phase == "idle" || text.isEmpty()) {
+        m_ui.engineStatusLabel->clear();
+        m_ui.engineStatusLabel->hide();
+        return;
+    }
+
+    m_ui.engineStatusLabel->setText(text);
+    m_ui.engineStatusLabel->show();
+}
+
+
+void BackendController::onEngineToolStarted(
+    const QJsonObject &event
+)
+{
+    const QString callId =
+        event.value("call_id").toString().trimmed();
+
+    if (callId.isEmpty()) {
+        return;
+    }
+
+    const QString name = event.value("name").toString();
+
+    QString displayName =
+        event.value("display_name").toString();
+
+    if (displayName.isEmpty()) {
+        displayName = name;
+    }
+
+    const QString summary =
+        event.value("summary").toString();
+
+    QJsonObject args;
+    args.insert("command", summary);
+
+    beginToolCallBlock(
+        m_ui,
+        m_state,
+        callId,
+        displayName,
+        args,
+        true
+    );
+}
+
+
+void BackendController::onEngineToolProgress(
+    const QJsonObject &event
+)
+{
+    const QString callId =
+        event.value("call_id").toString().trimmed();
+
+    const QString text = event.value("text").toString();
+
+    if (callId.isEmpty() || text.isEmpty()) {
+        return;
+    }
+
+    appendToolCallOutput(
+        m_ui,
+        m_state,
+        callId,
+        text,
+        event.value("is_stderr").toBool(false)
+    );
+}
+
+
+void BackendController::onEngineToolFinished(
+    const QJsonObject &event
+)
+{
+    const QString callId =
+        event.value("call_id").toString().trimmed();
+
+    if (callId.isEmpty()) {
+        return;
+    }
+
+    const QString summary =
+        event.value("summary").toString();
+
+    const QString error = event.value("error").toString();
+
+    if (!summary.isEmpty()) {
+        appendToolCallOutput(
+            m_ui,
+            m_state,
+            callId,
+            summary,
+            false
+        );
+    }
+
+    if (!error.isEmpty()) {
+        appendToolCallOutput(
+            m_ui,
+            m_state,
+            callId,
+            error,
+            true
+        );
+    }
+
+    const bool ok = event.value("ok").toBool(false);
+
+    QJsonObject result;
+    result.insert("ok", ok);
+    result.insert("exit_code", ok ? 0 : -1);
+    result.insert("timed_out", false);
+    result.insert(
+        "duration_ms",
+        event.value("duration_ms").toDouble(0)
+    );
+    result.insert("stdout", QString());
+    result.insert("stderr", QString());
+
+    finishToolCallBlock(m_ui, m_state, callId, result);
 }
 
 

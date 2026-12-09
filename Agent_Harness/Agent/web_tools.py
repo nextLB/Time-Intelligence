@@ -27,6 +27,7 @@ from config import (
     WEB_SEARCH_SUMMARY_CHARS,
     WEB_SEARCH_TIMEOUT,
 )
+from tool_runtime import emit_tool_progress
 
 
 logger = logging.getLogger("agent_engine")
@@ -178,7 +179,10 @@ def web_search(query: str, freshness: str = "noLimit") -> str:
 
     if cached:
         logger.info(f"联网搜索命中缓存 query={query!r}")
+        emit_tool_progress("命中本地搜索缓存")
         return cached
+
+    emit_tool_progress("正在请求联网搜索…")
 
     try:
         resp = requests.post(
@@ -200,10 +204,13 @@ def web_search(query: str, freshness: str = "noLimit") -> str:
     except Exception as exc:
         # 降级：返回可读文本，让模型自然地说明"没能联网"
         logger.exception(f"联网搜索失败 query={query!r}")
+        emit_tool_progress(f"联网搜索失败：{exc}")
         return (
             f"联网搜索失败：{exc}。"
             "请基于已有知识回答，并说明未能联网核实。"
         )
+
+    emit_tool_progress("正在整理搜索结果…")
 
     pages = (
         (payload.get("data") or {})
@@ -213,6 +220,7 @@ def web_search(query: str, freshness: str = "noLimit") -> str:
     )
 
     if not pages:
+        emit_tool_progress("未检索到相关结果")
         return f"未检索到与「{query}」相关的结果。"
 
     parts: list[str] = []
@@ -234,6 +242,7 @@ def web_search(query: str, freshness: str = "noLimit") -> str:
     _cache_set(cache_key, result)
 
     logger.info(f"联网搜索完成 query={query!r} 命中={len(pages)}")
+    emit_tool_progress(f"搜索完成，共 {len(pages)} 条结果")
 
     return result
 
@@ -258,7 +267,10 @@ def fetch_page(url: str) -> str:
 
     if cached:
         logger.info(f"网页抓取命中缓存 url={url!r}")
+        emit_tool_progress("命中网页抓取缓存")
         return cached
+
+    emit_tool_progress("正在抓取网页…")
 
     try:
         resp = requests.get(
@@ -275,15 +287,21 @@ def fetch_page(url: str) -> str:
         resp.raise_for_status()
     except Exception as exc:
         logger.exception(f"网页抓取失败 url={url!r}")
+        emit_tool_progress(f"网页抓取失败：{exc}")
         return f"网页抓取失败：{exc}"
+
+    emit_tool_progress("正在提取网页正文…")
 
     text = _extract_text(resp.content)
 
     if not text:
+        emit_tool_progress("未提取到正文")
         return "抓取成功，但未能提取出正文内容。"
 
     result = _truncate(f"来源: {url}\n\n{text}", WEB_FETCH_MAX_CHARS)
     _cache_set(cache_key, result)
+
+    emit_tool_progress(f"抓取完成，正文 {len(text)} 字符")
 
     return result
 

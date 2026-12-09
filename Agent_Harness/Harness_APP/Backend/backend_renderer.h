@@ -182,7 +182,8 @@ void beginToolCallBlock(
     BackendState &state,
     const QString &callId,
     const QString &name,
-    const QJsonObject &args
+    const QJsonObject &args,
+    bool engineSide = false
 );
 
 // 追加一段工具输出（stdout/stderr），按 60ms 节流重绘。

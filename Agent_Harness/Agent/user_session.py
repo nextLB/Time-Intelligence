@@ -3,6 +3,7 @@
 import json
 import logging
 import threading
+import time
 import uuid
 from datetime import datetime
 from typing import Annotated, Callable, TypedDict
@@ -38,7 +39,15 @@ from config import (
 from account_store import make_history_key
 from conversation_store import ConversationStore
 from RAG import ChromaRAG
-from tool_runtime import current_session
+from tool_runtime import (
+    current_session,
+    current_tool_call_id,
+    result_indicates_failure,
+    should_display_tool,
+    summarize_tool_args,
+    summarize_tool_result,
+    tool_display_name,
+)
 from tools import get_default_registry
 
 
@@ -180,6 +189,119 @@ class UserSession:
             "type": "response_delta",
             "text": text,
         })
+
+    # --------------------------------------------------------
+    # 引擎执行状态与工具进度
+    # --------------------------------------------------------
+
+    def send_engine_status(self, phase: str, text: str) -> None:
+        self.send({
+            "type": "engine_status",
+            "phase": phase,
+            "text": text,
+        })
+
+    def send_engine_tool_started(
+        self,
+        call_id: str,
+        name: str,
+        summary: str,
+    ) -> None:
+        self.send({
+            "type": "engine_tool_started",
+            "call_id": call_id,
+            "name": name,
+            "display_name": tool_display_name(name),
+            "summary": summary,
+        })
+
+    def send_engine_tool_progress(
+        self,
+        call_id: str,
+        text: str,
+        is_stderr: bool = False,
+    ) -> None:
+        if not text:
+            return
+
+        self.send({
+            "type": "engine_tool_progress",
+            "call_id": call_id,
+            "text": text,
+            "is_stderr": bool(is_stderr),
+        })
+
+    def send_engine_tool_finished(
+        self,
+        call_id: str,
+        ok: bool,
+        duration_ms: int,
+        summary: str,
+        error: str = "",
+    ) -> None:
+        self.send({
+            "type": "engine_tool_finished",
+            "call_id": call_id,
+            "ok": bool(ok),
+            "duration_ms": int(duration_ms),
+            "summary": summary,
+            "error": error,
+        })
+
+    def _build_rag_context_with_activity(self, query: str) -> str:
+        """执行 RAG 检索，并向客户端显示检索卡片和进度。"""
+        if not self.rag.enabled:
+            return ""
+
+        call_id = str(uuid.uuid4())
+        start = time.monotonic()
+
+        self.send_engine_tool_started(
+            call_id,
+            "rag_search",
+            summarize_tool_args(
+                "rag_search",
+                {"query": query},
+            ),
+        )
+        self.send_engine_tool_progress(
+            call_id,
+            "正在检索知识库…",
+        )
+
+        ok = True
+        error = ""
+        context = ""
+
+        try:
+            context = self.rag._build_rag_context(query)
+        except Exception as exc:
+            ok = False
+            error = str(exc)
+            logger.exception(
+                f"user_id={self.user_id} RAG 检索失败"
+            )
+
+        duration_ms = int(
+            (time.monotonic() - start) * 1000
+        )
+
+        if not ok:
+            summary = "知识库检索失败"
+        elif context:
+            summary = f"已注入 {len(context)} 字符参考资料"
+        else:
+            summary = "未命中参考资料"
+
+        self.send_engine_tool_finished(
+            call_id,
+            ok,
+            duration_ms,
+            summary,
+            error,
+        )
+
+        return context
 
     # --------------------------------------------------------
     # 钉钉默认身份
@@ -635,18 +757,21 @@ class UserSession:
         self,
         name: str,
         args: dict,
+        call_id: str = "",
     ):
-        """在工具执行期间把当前会话放进上下文。
+        """在工具执行期间把当前会话和 call_id 放进上下文。
 
-        进程级工具本身拿不到 UserSession；需要向客户端弹窗确认的
-        工具可以通过 tool_runtime.current_session 取到它。
+        进程级工具本身拿不到 UserSession；需要向客户端弹窗确认或
+        发送实时进度的工具可以通过 tool_runtime 取到它们。
         """
-        token = current_session.set(self)
+        session_token = current_session.set(self)
+        call_token = current_tool_call_id.set(call_id)
 
         try:
             return self.tools.invoke(name, args)
         finally:
-            current_session.reset(token)
+            current_tool_call_id.reset(call_token)
+            current_session.reset(session_token)
 
     def _cancel_pending_client_tools(self, reason: str) -> None:
         with self.pending_client_tools_lock:
@@ -918,6 +1043,8 @@ class UserSession:
                 "message": "本轮回答已生成，但历史会话保存失败",
             })
 
+        self.send_engine_status("idle", "")
+
     # --------------------------------------------------------
     # LangGraph 单 Agent 工作流
     # --------------------------------------------------------
@@ -952,6 +1079,72 @@ class UserSession:
         response = self.llm_with_tools.invoke(state["messages"])
         return {"messages": [response]}
 
+    def _execute_local_tool_with_activity(
+        self,
+        call_id: str,
+        name: str,
+        args: dict,
+    ) -> str:
+        """执行本地工具，并向客户端推送开始/进度/结束事件。"""
+        show = should_display_tool(name)
+        start = time.monotonic()
+
+        if show:
+            self.send_engine_tool_started(
+                call_id,
+                name,
+                summarize_tool_args(name, args),
+            )
+            self.send_engine_status(
+                "tool",
+                f"正在执行：{tool_display_name(name)}…",
+            )
+
+        ok = True
+        error = ""
+        result_text = ""
+
+        try:
+            result = self._invoke_local_tool(
+                name,
+                args,
+                call_id if show else "",
+            )
+            result_text = str(result)
+
+            if result_indicates_failure(result_text):
+                ok = False
+        except Exception as exc:
+            ok = False
+            error = str(exc)
+            result_text = f"工具执行失败：{exc}"
+            logger.exception(
+                f"user_id={self.user_id} 工具执行失败：{name}"
+            )
+        finally:
+            if show:
+                duration_ms = int(
+                    (time.monotonic() - start) * 1000
+                )
+
+                self.send_engine_tool_finished(
+                    call_id,
+                    ok,
+                    duration_ms,
+                    summarize_tool_result(
+                        name,
+                        result_text,
+                        ok,
+                    ),
+                    error,
+                )
+                self.send_engine_status(
+                    "generating",
+                    "正在生成回答…",
+                )
+
+        return result_text
+
     def _tool_node(self, state: AgentState) -> dict:
         """节点：执行本轮全部工具调用，并把结果回填到 ToolMessage。"""
         last_message = state["messages"][-1]
@@ -972,15 +1165,31 @@ class UserSession:
                         args.pop("description", "") or ""
                     ).strip()
 
-                    result_text = self._execute_client_tool(
-                        call_id,
-                        name,
-                        args,
-                        description,
+                    self.send_engine_status(
+                        "tool",
+                        f"等待客户端执行：{tool_display_name(name)}…",
                     )
+
+                    try:
+                        result_text = self._execute_client_tool(
+                            call_id,
+                            name,
+                            args,
+                            description,
+                        )
+                    finally:
+                        self.send_engine_status(
+                            "generating",
+                            "正在生成回答…",
+                        )
                 else:
-                    result = self._invoke_local_tool(name, args)
-                    result_text = str(result)
+                    result_text = (
+                        self._execute_local_tool_with_activity(
+                            call_id,
+                            name,
+                            args,
+                        )
+                    )
             except Exception as exc:
                 logger.exception(
                     f"user_id={self.user_id} 工具执行失败：{name}"
@@ -1034,8 +1243,8 @@ class UserSession:
         if not self.alive:
             return
 
-        # RAG 知识库检索
-        rag_context = self.rag._build_rag_context(text)
+        # RAG 知识库检索（带客户端可视化）
+        rag_context = self._build_rag_context_with_activity(text)
 
         # 记录本轮用户消息的位置；失败时从这里截断，保持上下文干净
         history_index = len(self.messages)
@@ -1044,6 +1253,8 @@ class UserSession:
         if not self.send({"type": "response_started"}):
             del self.messages[history_index:]
             return
+
+        self.send_engine_status("thinking", "正在推理…")
 
         # 构造本轮实际送给模型的上下文：
         # 参考资料作为临时 SystemMessage 插在当前问题之前，
@@ -1068,6 +1279,7 @@ class UserSession:
         }
         served_model = None
         final_state = None
+        first_delta_sent = False
 
         try:
             # LangGraph 单 Agent 循环：
@@ -1118,6 +1330,13 @@ class UserSession:
                 content = chunk.content
 
                 if isinstance(content, str) and content:
+                    if not first_delta_sent:
+                        self.send_engine_status(
+                            "generating",
+                            "正在生成回答…",
+                        )
+                        first_delta_sent = True
+
                     if not self._send_delta(content):
                         return
 
@@ -1137,6 +1356,7 @@ class UserSession:
 
                 del self.messages[history_index:]
 
+                self.send_engine_status("idle", "")
                 self.send({
                     "type": "error",
                     "message": error_message,
@@ -1170,6 +1390,7 @@ class UserSession:
 
             del self.messages[history_index:]
 
+            self.send_engine_status("idle", "")
             self.send({
                 "type": "error",
                 "message": str(exc),
@@ -1187,7 +1408,9 @@ class UserSession:
         display_text = text.strip() or "请描述这张图片。"
 
         # RAG 只用文本检索，图片不参与向量检索
-        rag_context = self.rag._build_rag_context(display_text)
+        rag_context = self._build_rag_context_with_activity(
+            display_text
+        )
 
         # 永久历史只放文本，避免把 Base64 写进会话文件
         history_index = len(self.messages)
@@ -1218,6 +1441,8 @@ class UserSession:
             del self.messages[history_index:]
             return
 
+        self.send_engine_status("thinking", "正在推理…")
+
         total_usage = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -1225,6 +1450,7 @@ class UserSession:
         }
         served_model = None
         final_state = None
+        first_delta_sent = False
 
         try:
             for mode, payload in self.app.stream(
@@ -1275,6 +1501,13 @@ class UserSession:
                     delta_text = self._content_to_text(content)
 
                 if delta_text:
+                    if not first_delta_sent:
+                        self.send_engine_status(
+                            "generating",
+                            "正在生成回答…",
+                        )
+                        first_delta_sent = True
+
                     if not self._send_delta(delta_text):
                         return
 
@@ -1293,6 +1526,7 @@ class UserSession:
 
                 del self.messages[history_index:]
 
+                self.send_engine_status("idle", "")
                 self.send({
                     "type": "error",
                     "message": error_message,
@@ -1324,6 +1558,7 @@ class UserSession:
 
             del self.messages[history_index:]
 
+            self.send_engine_status("idle", "")
             self.send({
                 "type": "error",
                 "message": str(exc),

@@ -623,6 +623,14 @@ MainWindow::MainWindow(QWidget *parent)
     composerLayout->setContentsMargins(16, 12, 16, 12);
     composerLayout->setSpacing(10);
 
+    auto *engineStatusLabel = new QLabel("", composerPanel);
+
+    engineStatusLabel->setObjectName("engineStatusLabel");
+    engineStatusLabel->setWordWrap(true);
+    engineStatusLabel->hide();
+
+    composerLayout->addWidget(engineStatusLabel);
+
     auto *attachmentBar = new QWidget(composerPanel);
 
     attachmentBar->setObjectName("attachmentBar");
@@ -846,6 +854,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui.accountAvatarLabel = accountAvatarLabel;
     m_ui.phoneStatusLabel = phoneTitleLabel;
     m_ui.messageInput = messageInput;
+    m_ui.engineStatusLabel = engineStatusLabel;
     m_ui.chatView = chatView;
 
     m_ui.attachButton = attachButton;

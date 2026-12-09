@@ -1132,6 +1132,7 @@ void drawToolCardFrame(
     QTextFrame *frame,
     const QString &name,
     const QString &command,
+    bool engineSide,
     const QString &status,
     const QString &output,
     int exitCode,
@@ -1168,7 +1169,12 @@ void drawToolCardFrame(
         statusFormat.setForeground(QColor(uiTheme().error));
     }
 
-    cursor.insertText(QStringLiteral("工具调用 · "), mutedFormat);
+    cursor.insertText(
+        engineSide
+            ? QStringLiteral("引擎执行 · ")
+            : QStringLiteral("客户端执行 · "),
+        mutedFormat
+    );
     cursor.insertText(name, nameFormat);
     cursor.insertText(QStringLiteral("   "), mutedFormat);
     cursor.insertText(
@@ -1188,7 +1194,12 @@ void drawToolCardFrame(
         commandFormat.setForeground(QColor(uiTheme().text));
         commandFormat.setBackground(QColor(uiTheme().codeBg));
 
-        cursor.insertText(QStringLiteral("$ "), mutedFormat);
+        cursor.insertText(
+            engineSide
+                ? QStringLiteral("参数: ")
+                : QStringLiteral("$ "),
+            mutedFormat
+        );
         cursor.insertText(command, commandFormat);
     }
 
@@ -1230,9 +1241,11 @@ void drawToolCardFrame(
         ));
 
         cursor.insertText(
-            QStringLiteral("exit=%1  %2ms")
-                .arg(exitCode)
-                .arg(durationMs),
+            engineSide
+                ? QStringLiteral("耗时 %1ms").arg(durationMs)
+                : QStringLiteral("exit=%1  %2ms")
+                    .arg(exitCode)
+                    .arg(durationMs),
             footerFormat
         );
     }
@@ -1251,6 +1264,7 @@ QTextFrame *appendToolRecordCard(
         frame,
         record.value("name").toString(),
         record.value("command").toString(),
+        record.value("engine_side").toBool(false),
         record.value("status").toString("success"),
         record.value("output").toString(),
         record.value("exit_code").toInt(-1),
@@ -1647,6 +1661,7 @@ static void renderToolBlock(
         ts.frame,
         ts.name,
         ts.command,
+        ts.engineSide,
         ts.status,
         ts.output,
         ts.exitCode,
@@ -1674,7 +1689,8 @@ void beginToolCallBlock(
     BackendState &state,
     const QString &callId,
     const QString &name,
-    const QJsonObject &args
+    const QJsonObject &args,
+    bool engineSide
 )
 {
     if (!ui.chatView || callId.isEmpty()) {
@@ -1706,6 +1722,7 @@ void beginToolCallBlock(
 
     ts.name = name;
     ts.command = args.value("command").toString();
+    ts.engineSide = engineSide;
     ts.status = "running";
     ts.output.clear();
     ts.frame = insertCardFrame(ui.chatView, false, true);
@@ -1846,6 +1863,7 @@ void finishToolCallBlock(
                 ts.frame,
                 ts.name,
                 ts.command,
+                ts.engineSide,
                 ts.status,
                 ts.output,
                 ts.exitCode,
@@ -1871,6 +1889,7 @@ void finishToolCallBlock(
         record.insert("role", QStringLiteral("tool"));
         record.insert("name", ts.name);
         record.insert("command", ts.command);
+        record.insert("engine_side", ts.engineSide);
         record.insert("status", ts.status);
         record.insert("output", ts.output);
         record.insert("exit_code", ts.exitCode);

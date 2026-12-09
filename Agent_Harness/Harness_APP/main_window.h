@@ -42,6 +42,7 @@ struct BackendUiRefs {
     // 手机顶栏中间的状态标签（显示用户名/模型，不额外占高度）
     QLabel *phoneStatusLabel = nullptr;
     QPlainTextEdit *messageInput = nullptr;
+    QLabel *engineStatusLabel = nullptr;
     QTextEdit *chatView = nullptr;
 
     // 多模态图片附件

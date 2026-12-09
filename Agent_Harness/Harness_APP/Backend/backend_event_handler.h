@@ -35,7 +35,8 @@ struct ToolRenderState
 {
     QTextFrame *frame = nullptr;    // 工具卡片所在的文档 frame
     QString name;                   // 工具名
-    QString command;                // 工具参数中的 command
+    QString command;                // 工具参数摘要
+    bool engineSide = false;        // true=引擎执行，false=客户端执行
     QString status = "running";     // running/success/failed/timed_out/denied
     QString output;                 // 已累积输出
     int exitCode = 0;               // 进程退出码

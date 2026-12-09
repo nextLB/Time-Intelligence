@@ -742,6 +742,13 @@ static QString buildStyleSheet(const ThemeColors &c)
             border-radius: 14px;
         }
 
+        QLabel#engineStatusLabel {
+            color: {{accentHover}};
+            background-color: transparent;
+            font-size: 12px;
+            padding: 0 4px;
+        }
+
         QPlainTextEdit#messageInput {
             color: {{textSoft}};
             background-color: transparent;

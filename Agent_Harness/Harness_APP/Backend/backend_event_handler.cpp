@@ -267,6 +267,11 @@ void setBackendUiDisconnected(
     resetAssistantRenderState(state);
     resetToolRenderState(state);
 
+    if (ui.engineStatusLabel) {
+        ui.engineStatusLabel->clear();
+        ui.engineStatusLabel->hide();
+    }
+
     state.connected = false;
     state.userId = 0;
     state.skKey.clear();
@@ -867,6 +872,11 @@ void handleBackendEvent(
 
         finalizeAssistant(ui.chatView, state);
 
+        if (ui.engineStatusLabel) {
+            ui.engineStatusLabel->clear();
+            ui.engineStatusLabel->hide();
+        }
+
         // UI-only：记录本轮助手回答，供主题切换时本地重绘。
         {
             const QJsonObject usage =
@@ -930,6 +940,11 @@ void handleBackendEvent(
     else if (eventType == "error") {
         state.historyBusy = false;
         state.accountBusy = false;
+
+        if (ui.engineStatusLabel) {
+            ui.engineStatusLabel->clear();
+            ui.engineStatusLabel->hide();
+        }
 
         appendChatError(
             ui.chatView,

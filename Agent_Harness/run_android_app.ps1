@@ -76,6 +76,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+. (Join-Path $PSScriptRoot "version_helpers.ps1")
+
+$VersionInfo = Get-BuildVersionInfo -Root $PSScriptRoot
+$ShortName = [string]$VersionInfo.ShortName
+$Version = [string]$VersionInfo.Version
+
 $ProjectRoot = $PSScriptRoot
 $SourceDir = Join-Path $ProjectRoot "Harness_APP"
 $BuildDir = Join-Path $ProjectRoot "build\android-arm64"
@@ -359,7 +365,7 @@ $env:Path = $extraPath + ";" + $env:Path
 
 Write-Host ""
 Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "     Harness V1.0 Android APK Build     " -ForegroundColor Cyan
+Write-Host "     $ShortName $Version Android APK Build     " -ForegroundColor Cyan
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host "Source      : $SourceDir" -ForegroundColor Gray
 Write-Host "Build dir   : $BuildDir" -ForegroundColor Gray
@@ -429,6 +435,22 @@ Write-Host ""
 Write-Host "Android build finished." -ForegroundColor Green
 Write-Host "APK : $($apk.FullName)" -ForegroundColor Green
 Write-Host "Size: $([math]::Round($apk.Length / 1MB, 1)) MB" -ForegroundColor Green
+
+# Copy an additional versioned APK for archives.
+$DistDir = Join-Path $ProjectRoot "dist"
+
+if (!(Test-Path -LiteralPath $DistDir)) {
+    New-Item -ItemType Directory -Path $DistDir | Out-Null
+}
+
+$VersionedApk = Join-Path $DistDir `
+    "$($VersionInfo.PackageName)_$Version.apk"
+
+Copy-Item -LiteralPath $apk.FullName `
+    -Destination $VersionedApk `
+    -Force
+
+Write-Host "Versioned APK: $VersionedApk" -ForegroundColor Green
 
 if ($BuildType -eq "Release") {
     Write-Warning "Release APKs may need signing before they can be installed."

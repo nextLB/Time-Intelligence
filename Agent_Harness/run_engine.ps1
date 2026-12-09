@@ -4,6 +4,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+. (Join-Path $PSScriptRoot "version_helpers.ps1")
+
+$VersionInfo = Get-BuildVersionInfo -Root $PSScriptRoot
+$ShortName = [string]$VersionInfo.ShortName
+$Version = [string]$VersionInfo.Version
+
 $ProjectRoot = $PSScriptRoot
 $AgentDir = Join-Path $ProjectRoot "Agent"
 $EngineScript = Join-Path $AgentDir "main.py"
@@ -14,7 +20,7 @@ if (!(Test-Path -LiteralPath $EngineScript)) {
 
 Write-Host ""
 Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "       Harness V1.0 Python Engine       " -ForegroundColor Cyan
+Write-Host "       $ShortName $Version Python Engine       " -ForegroundColor Cyan
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host "Script: $EngineScript" -ForegroundColor Gray
 Write-Host "Python: $Python" -ForegroundColor Gray

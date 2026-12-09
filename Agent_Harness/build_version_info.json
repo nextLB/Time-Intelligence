@@ -1,0 +1,9 @@
+{
+  "SchemaVersion": 1,
+  "ProductName": "Agent Harness",
+  "ShortName": "Harness",
+  "Version": "V1.1",
+  "PackageName": "HarnessApp",
+  "EngineVersionFile": "Agent/version/engine_version_info.json",
+  "HarnessVersionFile": "Harness_APP/version/harness_version_info.json"
+}

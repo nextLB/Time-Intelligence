@@ -2,6 +2,7 @@
 #include "main_window.h"
 
 #include "Backend/backend_tools.h"
+#include "harness_version.h"
 #include "ui_theme.h"
 
 #include <QAbstractItemView>
@@ -49,7 +50,7 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setObjectName("mainWindow");
-    setWindowTitle("Agent Harness V1.0");
+    setWindowTitle(QString::fromUtf8(HARNESS_FULL_NAME));
     setMinimumSize(320, 480);
 
     if (QScreen *screen = QGuiApplication::primaryScreen()) {
@@ -101,7 +102,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 去掉全局标题栏后，登录页保留品牌标识
     auto *authBrandLabel = new QLabel(
-        "Agent Harness V1.0",
+        QString::fromUtf8(HARNESS_FULL_NAME),
         authPage
     );
 
@@ -354,7 +355,10 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_phoneMenuButton = phoneMenuButton;
 
-    auto *phoneTitleLabel = new QLabel("Harness", chatTopBar);
+    auto *phoneTitleLabel = new QLabel(
+        QString::fromUtf8(HARNESS_SHORT_NAME),
+        chatTopBar
+    );
 
     phoneTitleLabel->setObjectName("phoneTitleLabel");
     phoneTitleLabel->setAlignment(Qt::AlignCenter);
@@ -420,7 +424,10 @@ MainWindow::MainWindow(QWidget *parent)
     brandRowLayout->setContentsMargins(2, 0, 2, 0);
     brandRowLayout->setSpacing(8);
 
-    auto *brandTitle = new QLabel("Agent Harness", brandRow);
+    auto *brandTitle = new QLabel(
+        QString::fromUtf8(HARNESS_PRODUCT_NAME),
+        brandRow
+    );
 
     brandTitle->setObjectName("brandTitle");
 

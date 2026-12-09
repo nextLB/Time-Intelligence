@@ -4,6 +4,8 @@ import logging
 import smtplib
 from email.message import EmailMessage
 
+from version.version_info import PRODUCT_NAME
+
 
 logger = logging.getLogger("agent_engine")
 
@@ -59,7 +61,7 @@ class EmailSender:
         message = EmailMessage()
         message["From"] = self.from_addr
         message["To"] = to_email
-        message["Subject"] = "Agent Harness 注册验证码"
+        message["Subject"] = f"{PRODUCT_NAME} 注册验证码"
         message.set_content(
             "你好：\n\n"
             f"你的注册验证码是：{code}\n\n"

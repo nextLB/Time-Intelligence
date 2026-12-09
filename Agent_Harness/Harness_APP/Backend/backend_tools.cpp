@@ -268,6 +268,7 @@ const char kPasswordKey[] = "password";
 constexpr int kSchemaVersion = 1;
 
 // DPAPI 的额外熵：同一台机器上不同应用之间不能互相解密。
+// 注意：这是兼容标识，不要随显示版本修改，否则已有保存密码无法解密。
 const char kProtectEntropy[] = "AgentHarnessV1/saved-password";
 
 QString accountGroup(int accountId)
@@ -651,7 +652,7 @@ QByteArray SavedAccountStore::protectPassword(
 
     const BOOL ok = CryptProtectData(
         &input,
-        L"Agent Harness V1.0 saved password",
+        L"Agent Harness saved password",
         &entropy,
         nullptr,
         nullptr,

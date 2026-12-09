@@ -1,16 +1,19 @@
 
 // ============================================================
-// Agent Harness V1.0 程序入口
+// Agent Harness 程序入口
 //
 // 只负责：初始化应用、应用主题、创建窗口与后端控制器、
 // 绑定界面控件、进入 Qt 事件循环。
+// 版本号由 version/harness_version_info.json 生成。
 // ============================================================
 
 #include <QApplication>
 #include <QCoreApplication>
 #include <QIcon>
+#include <QString>
 
 #include "Backend/backend_controller.h"
+#include "harness_version.h"
 #include "main_window.h"
 #include "ui_theme.h"
 
@@ -19,7 +22,14 @@ int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
 
-    app.setApplicationName("Agent Harness V1.0");
+    // setApplicationName 决定 QSettings 的存储位置，必须保持稳定；
+    // 用户看到的版本名使用 setApplicationDisplayName。
+    app.setApplicationName(
+        QString::fromUtf8(HARNESS_SETTINGS_APP_NAME)
+    );
+    app.setApplicationDisplayName(
+        QString::fromUtf8(HARNESS_FULL_NAME)
+    );
     app.setOrganizationName("PersonalProjects");
     app.setWindowIcon(QIcon(":/resources/1.png"));
 

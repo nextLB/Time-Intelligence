@@ -1,9 +1,11 @@
-"""agent_harness_V1_0 全局配置。"""
+"""Agent Harness 全局配置。"""
 
 import os
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+from version.version_info import FULL_NAME
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -68,7 +70,7 @@ TEMPERATURE = 0.7
 
 # 系统提示词
 SYSTEM_PROMPT = (
-    "你是 Agent Harness V1.0 的对话助手。"
+    f"你是 {FULL_NAME} 的对话助手。"
     "当前具备的能力如下："
     "1、对话；"
     "2、本地知识库检索（RAG，系统会自动提供参考资料）；"

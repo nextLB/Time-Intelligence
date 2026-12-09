@@ -37,6 +37,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+. (Join-Path $PSScriptRoot "version_helpers.ps1")
+
+$VersionInfo = Get-BuildVersionInfo -Root $PSScriptRoot
+$ProductName = [string]$VersionInfo.ProductName
+$ShortName = [string]$VersionInfo.ShortName
+$Version = [string]$VersionInfo.Version
+$PackageName = [string]$VersionInfo.PackageName
+
 # ------------------------------------------------------------
 # Paths
 # ------------------------------------------------------------
@@ -49,7 +57,7 @@ $SourceDir = Join-Path $ProjectRoot "Harness_APP"
 $BuildDir = Join-Path $ProjectRoot "build\package"
 
 $DistRoot = Join-Path $ProjectRoot "dist"
-$AppDir = Join-Path $DistRoot "HarnessApp"
+$AppDir = Join-Path $DistRoot $PackageName
 $ExePath = Join-Path $BuildDir "main.exe"
 
 $QtRoot = "D:\Qt6\6.12.1\mingw_64"
@@ -91,7 +99,7 @@ $env:Path = "$MinGwBin;$QtBin;" + $env:Path
 
 Write-Host ""
 Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "   Harness V1.0 Windows Client Package  " -ForegroundColor Cyan
+Write-Host "   $ShortName $Version Windows Client Package  " -ForegroundColor Cyan
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host "Source     : $SourceDir" -ForegroundColor Gray
 Write-Host "Build dir  : $BuildDir" -ForegroundColor Gray
@@ -103,6 +111,19 @@ Write-Host ""
 # ------------------------------------------------------------
 
 if ($SkipBuild) {
+    if (!(Test-Path -LiteralPath $ExePath)) {
+        throw "Executable not found: $ExePath"
+    }
+
+    $ExeTime = (Get-Item -LiteralPath $ExePath).LastWriteTime
+    $HarnessVersionFile = Join-Path $SourceDir `
+        "version\harness_version_info.json"
+    $VersionTime = (Get-Item -LiteralPath $HarnessVersionFile).LastWriteTime
+
+    if ($VersionTime -gt $ExeTime) {
+        throw "harness_version_info.json is newer than main.exe. Rebuild or remove -SkipBuild."
+    }
+
     Write-Host "[1/3] Skipping build (-SkipBuild)." -ForegroundColor DarkGray
 } else {
     Write-Host "[1/3] Configuring CMake..." -ForegroundColor Yellow
@@ -146,7 +167,7 @@ Copy-Item -LiteralPath $ExePath -Destination $AppDir
 $ReadmePath = Join-Path $AppDir "README.txt"
 
 @"
-Agent Harness V1.0 - Windows Client
+$ProductName $Version - Windows Client
 ===================================
 
 The server address is compiled into main.exe.
@@ -166,6 +187,10 @@ How to run
 2. Make sure this PC can reach the server on the configured TCP port.
 3. Double-click main.exe.
 "@ | Set-Content -LiteralPath $ReadmePath -Encoding ASCII
+
+$VersionFilePath = Join-Path $AppDir "version.txt"
+"$ProductName $Version" |
+    Set-Content -LiteralPath $VersionFilePath -Encoding ASCII
 
 # ------------------------------------------------------------
 # Deploy Qt runtime and plugins
@@ -212,7 +237,8 @@ Write-Host "Size   : $TotalMb MB" -ForegroundColor Green
 
 if ($Zip) {
     $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
-    $ZipPath = Join-Path $DistRoot "HarnessApp_$Stamp.zip"
+    $ZipPath = Join-Path $DistRoot `
+        "${PackageName}_${Version}_$Stamp.zip"
 
     Compress-Archive `
         -Path (Join-Path $AppDir "*") `

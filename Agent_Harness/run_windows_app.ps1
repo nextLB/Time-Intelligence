@@ -1,5 +1,11 @@
 $ErrorActionPreference = "Stop"
 
+. (Join-Path $PSScriptRoot "version_helpers.ps1")
+
+$VersionInfo = Get-BuildVersionInfo -Root $PSScriptRoot
+$ShortName = [string]$VersionInfo.ShortName
+$Version = [string]$VersionInfo.Version
+
 $ProjectRoot = $PSScriptRoot
 $SourceDir = Join-Path $ProjectRoot "Harness_APP"
 $BuildDir = Join-Path $ProjectRoot "build"
@@ -13,7 +19,7 @@ if (!(Test-Path -LiteralPath (Join-Path $SourceDir "CMakeLists.txt"))) {
 
 Write-Host ""
 Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "      Harness V1.0 App Build & Run      " -ForegroundColor Cyan
+Write-Host "      $ShortName $Version App Build & Run      " -ForegroundColor Cyan
 Write-Host "========================================" -ForegroundColor Cyan
 
 if (!(Test-Path -LiteralPath $BuildDir)) {
@@ -29,7 +35,9 @@ if (Test-Path -LiteralPath $ExePath) {
     $ExeTime = (Get-Item -LiteralPath $ExePath).LastWriteTime
 
     $NewestSource = Get-ChildItem -LiteralPath $SourceDir -Recurse -File |
-        Where-Object { $_.Extension -in ".cpp", ".h", ".txt" } |
+        Where-Object {
+            $_.Extension -in ".cpp", ".h", ".txt", ".json", ".in"
+        } |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
 

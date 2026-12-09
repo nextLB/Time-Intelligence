@@ -1,7 +1,44 @@
 
 cmake_minimum_required(VERSION 3.21)
 
-project(HarnessAppV1 VERSION 1.0 LANGUAGES CXX)
+# ==================================================
+# 版本信息：唯一来源是 version/harness_version_info.json
+# ==================================================
+set(HARNESS_VERSION_FILE
+    "${CMAKE_CURRENT_SOURCE_DIR}/version/harness_version_info.json"
+)
+
+if(NOT EXISTS "${HARNESS_VERSION_FILE}")
+    message(FATAL_ERROR
+        "找不到版本文件：${HARNESS_VERSION_FILE}")
+endif()
+
+file(READ "${HARNESS_VERSION_FILE}" HARNESS_VERSION_JSON)
+
+string(JSON HARNESS_PRODUCT_NAME
+    GET "${HARNESS_VERSION_JSON}" ProductName)
+string(JSON HARNESS_SHORT_NAME
+    GET "${HARNESS_VERSION_JSON}" ShortName)
+string(JSON HARNESS_VERSION
+    GET "${HARNESS_VERSION_JSON}" Version)
+string(JSON HARNESS_ANDROID_VERSION_CODE
+    GET "${HARNESS_VERSION_JSON}" AndroidVersionCode)
+string(JSON HARNESS_ANDROID_PACKAGE_NAME
+    GET "${HARNESS_VERSION_JSON}" AndroidPackageName)
+string(JSON HARNESS_SETTINGS_APP_NAME
+    GET "${HARNESS_VERSION_JSON}" SettingsAppName)
+
+string(REGEX REPLACE "^[vV]" ""
+    HARNESS_VERSION_NUMBER "${HARNESS_VERSION}")
+
+project(HarnessAppV1
+    VERSION "${HARNESS_VERSION_NUMBER}"
+    LANGUAGES CXX)
+
+# 版本 JSON 修改后自动重新运行 CMake
+set_property(DIRECTORY APPEND PROPERTY
+    CMAKE_CONFIGURE_DEPENDS
+    "${HARNESS_VERSION_FILE}")
 
 # C++ 标准
 set(CMAKE_CXX_STANDARD 17)
@@ -80,10 +117,19 @@ qt_add_executable(main
     resources.qrc
 )
 
+# 由 version/harness_version_info.json 生成 C++ 版本头文件
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/version/harness_version.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/harness_version.h"
+    @ONLY
+)
+
 # 让 main.cpp 可以使用 "Backend/backend_controller.h"，
 # 同时让 Backend 内部可以包含根目录的 main_window.h / local_tools.h。
 target_include_directories(main
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_BINARY_DIR}
 )
 
 # 链接 Qt6
@@ -102,11 +148,15 @@ endif()
 # ==================================================
 if(ANDROID)
     set_target_properties(main PROPERTIES
-        # 上架/分发前建议改成自己的唯一包名
-        QT_ANDROID_PACKAGE_NAME "com.example.agentharness"
-        QT_ANDROID_APP_NAME "Agent Harness"
-        QT_ANDROID_VERSION_CODE 1
-        QT_ANDROID_VERSION_NAME "1.0"
+        # 包名/版本号在 version/harness_version_info.json 中修改
+        QT_ANDROID_PACKAGE_NAME
+            "${HARNESS_ANDROID_PACKAGE_NAME}"
+        QT_ANDROID_APP_NAME
+            "${HARNESS_PRODUCT_NAME}"
+        QT_ANDROID_VERSION_CODE
+            ${HARNESS_ANDROID_VERSION_CODE}
+        QT_ANDROID_VERSION_NAME
+            "${HARNESS_VERSION_NUMBER}"
     )
 
     # 允许应用通过 TCP 连接 PC 上的引擎

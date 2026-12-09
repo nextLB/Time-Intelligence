@@ -1,10 +1,11 @@
-"""agent_harness_V1_0 启动入口。"""
+"""Agent Harness 启动入口。"""
 
 import logging
 from logging.handlers import RotatingFileHandler
 
 from config import HOST, LOG_DIR, LOG_FILE, MODEL, PORT
 from engine import AgentEngine
+from version.version_info import FULL_NAME
 
 
 logger = logging.getLogger("agent_engine")
@@ -39,12 +40,12 @@ def setup_logging() -> None:
 def main() -> int:
     setup_logging()
 
-    logger.info("Agent Harness V1.0 后端启动")
+    logger.info(f"{FULL_NAME} 后端启动")
     logger.info(f"监听地址：{HOST}:{PORT}")
     logger.info(f"默认模型：{MODEL}")
 
     print(
-        f"Agent Harness V1.0 已启动，监听 {HOST}:{PORT}"
+        f"{FULL_NAME} 已启动，监听 {HOST}:{PORT}"
         "（输入 stop 退出）"
     )
 
@@ -57,7 +58,7 @@ def main() -> int:
         print("启动失败：端口可能已被占用，请检查 config.py 中的 PORT。")
         return 1
 
-    logger.info("Agent Harness V1.0 后端退出")
+    logger.info(f"{FULL_NAME} 后端退出")
     return 0
 
 

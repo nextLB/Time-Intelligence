@@ -35,6 +35,7 @@ DINGTALK_API_BASE = "https://api.dingtalk.com"
 TEMPLATE_LIST_PATH = "/v1.0/workflow/processes/userVisibilities/templates"
 FORM_SCHEMA_PATH = "/v1.0/workflow/forms/schemas/processCodes"
 CREATE_INSTANCE_PATH = "/v1.0/workflow/processInstances"
+FORECAST_PATH = "/v1.0/workflow/processes/forecast"
 
 # 钉钉企业时区（中国，UTC+8）
 CHINA_TZ = timezone(timedelta(hours=8))
@@ -578,6 +579,143 @@ async def get_form_schema(
     return normalized
 
 
+async def forecast_form(
+    process_code: str,
+    originator_user_id: str,
+    dept_id: int,
+    component_values: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """调用流程预测接口，返回流程节点信息（只读，不会创建实例）。
+
+    用于在真正创建审批前判断是否存在“必填的自选审批人/抄送人”节点。
+    """
+    data = await dingtalk_request(
+        "POST",
+        FORECAST_PATH,
+        json={
+            "processCode": process_code,
+            "deptId": int(dept_id),
+            "userId": originator_user_id,
+            "formComponentValues": component_values,
+        },
+    )
+
+    result = data.get("result")
+    if not isinstance(result, dict):
+        raise RuntimeError(f"流程预测返回格式异常：{data}")
+
+    return result
+
+
+def extract_target_select_nodes(
+    forecast_result: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """从流程预测结果中提取“必填的自选审批人/抄送人”节点。
+
+    返回字段：
+        activityId    节点 ID
+        activityName  节点名称（如“审批人”“抄送人”）
+        actorType     approver / notifier
+        actorKey      创建实例时 targetSelectActioners 需要的 key
+        required      固定为 True
+    """
+    rules = (
+        forecast_result.get("workflowActivityRules")
+        or forecast_result.get("workflowActivityRuleVOs")
+        or []
+    )
+
+    nodes: list[dict[str, Any]] = []
+
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+
+        is_target_select = bool(
+            rule.get("isTargetSelect") or rule.get("targetSelect")
+        )
+        actor = rule.get("workflowActor") or {}
+        if not is_target_select or not isinstance(actor, dict):
+            continue
+
+        if not bool(actor.get("required")):
+            continue
+
+        actor_key = str(actor.get("actorKey") or "").strip()
+        if not actor_key:
+            continue
+
+        nodes.append(
+            {
+                "activityId": rule.get("activityId") or "",
+                "activityName": rule.get("activityName") or "",
+                "actorType": actor.get("actorType") or "approver",
+                "actorKey": actor_key,
+                "required": True,
+            }
+        )
+
+    return nodes
+
+
+def normalize_target_select_actioners(
+    raw: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """把 target_select_actioners 归一化成钉钉接口要求的形状。
+
+    输入兼容：
+        {"actionerKey": "...", "actionerUserIds": ["userId1", "userId2"]}
+        {"actionerKey": "...", "actionerStaffIds": ["userId1", "userId2"]}
+        {"actionerKey": "...", "actionerUserIds": "userId1,userId2"}
+
+    输出：
+        [{"actionerKey": "...", "actionerUserIds": ["userId1", "userId2"]}]
+    """
+    merged: dict[str, list[str]] = {}
+
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+
+        actioner_key = str(item.get("actionerKey") or "").strip()
+        if not actioner_key:
+            continue
+
+        raw_user_ids = (
+            item.get("actionerUserIds")
+            or item.get("actionerStaffIds")
+            or []
+        )
+
+        if isinstance(raw_user_ids, str):
+            user_ids = [
+                part.strip()
+                for part in raw_user_ids.replace("，", ",").split(",")
+                if part.strip()
+            ]
+        elif isinstance(raw_user_ids, (list, tuple)):
+            user_ids = [
+                str(user_id).strip()
+                for user_id in raw_user_ids
+                if str(user_id).strip()
+            ]
+        else:
+            user_ids = []
+
+        if not user_ids:
+            continue
+
+        bucket = merged.setdefault(actioner_key, [])
+        for user_id in user_ids:
+            if user_id not in bucket:
+                bucket.append(user_id)
+
+    return [
+        {"actionerKey": actioner_key, "actionerUserIds": user_ids}
+        for actioner_key, user_ids in merged.items()
+    ]
+
+
 # ==================== 七、对外工具 1：查找表单 ====================
 
 @mcp.tool()
@@ -1093,6 +1231,7 @@ async def dingtalk_submit_general_form(
     schema: dict[str, Any] | None = None,
     auto_fill_missing: bool = True,
     confirmed: bool = False,
+    target_select_actioners: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """通用表单自动提交。
 
@@ -1103,6 +1242,10 @@ async def dingtalk_submit_general_form(
         - 假勤/业务套件（DDBizSuite · attendance.*、DDHolidayField、
           InvoiceField、RecipientAccountField 等）会被拦截，返回
           stage="unsupported_suite" 和 clientUrl，不会调用钉钉创建接口。
+
+    提交前会先调用流程预测接口；如果存在必填的自选审批人/抄送人，
+    会返回 stage="need_approvers" 和 targetSelectNodes，补传
+    target_select_actioners 后再次调用即可。
 
     ==================== 输入参数 ====================
     form_name: str
@@ -1147,6 +1290,16 @@ async def dingtalk_submit_general_form(
     confirmed: bool = False
         False：只做预检，不调用钉钉创建接口。
         True：预检通过后真实创建审批实例。
+    target_select_actioners: list[dict[str, Any]] | None = None
+        必填的自选审批人/抄送人选择结果。只有流程预测返回
+        stage="need_approvers" 时才需要传。格式：
+            [
+                {
+                    "actionerKey": "manual_sid-...",
+                    "actionerUserIds": ["userId1", "userId2"]
+                }
+            ]
+        也兼容 actionerStaffIds 或逗号分隔字符串。
 
     ==================== 返回结构：成功 ====================
     {
@@ -1228,10 +1381,48 @@ async def dingtalk_submit_general_form(
         "message": "钉钉接口提交失败"
     }
 
+    ==================== 返回结构：需要选择审批人/抄送人 ====================
+    {
+        "success": False,
+        "submitted": False,
+        "stage": "need_approvers",
+        "formName": "...",
+        "processCode": "PROC-...",
+        "formComponentValues": [...],
+        "skippedControls": [...],
+        "targetSelectNodes": [
+            {
+                "activityId": "...",
+                "activityName": "审批人",
+                "actorType": "approver",
+                "actorKey": "manual_sid-...",
+                "required": True
+            }
+        ],
+        "allTargetSelectNodes": [...],
+        "message": "该表单需要选择审批人/抄送人，请提供 target_select_actioners 后重试"
+    }
+
+    ==================== 返回结构：流程预测失败 ====================
+    {
+        "success": False,
+        "submitted": False,
+        "stage": "forecast_api",
+        "formName": "...",
+        "processCode": "PROC-...",
+        "formComponentValues": [...],
+        "skippedControls": [...],
+        "reason": "流程预测接口调用失败：...",
+        "message": "流程预测失败，未提交；请检查权限或稍后重试"
+    }
+
     ==================== stage 说明 ====================
     "confirm"           预检通过，等待 confirmed=True。
     "precheck"          本地预检未通过，没有调用钉钉。
     "unsupported_suite" 假勤/业务套件，没有调用钉钉，clientUrl 可客户端提交。
+    "need_approvers"    流程预测发现必选自选审批人/抄送人，需要提供
+                        target_select_actioners 后再次调用。
+    "forecast_api"      流程预测接口失败，未创建实例。
     "api"               已调用钉钉，但接口返回错误或没有 instanceId。
     """
     # 1. 校验并准备输入。
@@ -1245,6 +1436,7 @@ async def dingtalk_submit_general_form(
         raise ValueError("originator_user_id 不能为空")
 
     provided = dict(form_values or {})
+    actioners = normalize_target_select_actioners(target_select_actioners)
 
     # 2. 没有传 schema 时，内部重新拉取一份。
     if not schema or not schema.get("controls"):
@@ -1364,7 +1556,58 @@ async def dingtalk_submit_general_form(
             ),
         }
 
-    # 9. 组装钉钉创建审批实例的请求体。
+    # 9. 流程预测：检查是否存在必填的自选审批人/抄送人节点。
+    #    漏选会创建成功但流程挂起，所以必须先预测并补齐。
+    try:
+        forecast_result = await forecast_form(
+            process_code=process_code,
+            originator_user_id=originator_user_id,
+            dept_id=dept_id,
+            component_values=component_values,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "success": False,
+            "submitted": False,
+            "stage": "forecast_api",
+            "formName": form_name,
+            "processCode": process_code,
+            "formComponentValues": component_values,
+            "skippedControls": skipped_controls,
+            "reason": str(exc),
+            "message": "流程预测失败，未提交；请检查权限或稍后重试",
+        }
+
+    target_nodes = extract_target_select_nodes(forecast_result)
+    provided_keys = {item["actionerKey"] for item in actioners}
+    missing_nodes = [
+        node for node in target_nodes if node["actorKey"] not in provided_keys
+    ]
+
+    if missing_nodes:
+        return {
+            "success": False,
+            "submitted": False,
+            "stage": "need_approvers",
+            "formName": form_name,
+            "processCode": process_code,
+            "formComponentValues": component_values,
+            "skippedControls": skipped_controls,
+            "targetSelectNodes": missing_nodes,
+            "allTargetSelectNodes": target_nodes,
+            "message": (
+                "该表单需要选择审批人/抄送人，"
+                "请提供 target_select_actioners 后重试"
+            ),
+        }
+
+    # 只保留流程预测中真实存在的节点，避免多余 key 导致接口报错。
+    valid_keys = {node["actorKey"] for node in target_nodes}
+    actioners = [
+        item for item in actioners if item["actionerKey"] in valid_keys
+    ]
+
+    # 10. 组装钉钉创建审批实例的请求体。
     payload = {
         "processCode": process_code,
         "originatorUserId": originator_user_id,
@@ -1372,7 +1615,10 @@ async def dingtalk_submit_general_form(
         "formComponentValues": component_values,
     }
 
-    # 10. 调用钉钉创建接口。
+    if actioners:
+        payload["targetSelectActioners"] = actioners
+
+    # 11. 调用钉钉创建接口。
     try:
         data = await dingtalk_request(
             "POST",
@@ -1392,7 +1638,7 @@ async def dingtalk_submit_general_form(
             "message": "钉钉接口提交失败",
         }
 
-    # 11. 解析 instanceId；没有返回视为提交异常。
+    # 12. 解析 instanceId；没有返回视为提交异常。
     instance_id = data.get("instanceId")
 
     if not instance_id:

@@ -2,8 +2,10 @@
 
 主流程分三步：
     ① 查询审批表单：按名称找到表单，拿到 processCode 和 schema。
-    ② 获取用户输入参数：根据 schema 的必填字段，在终端提示输入。
-    ③ 自动提交表单：把 form_values 传给 dingtalk_submit_general_form。
+    ② 获取用户输入参数：根据 schema 的必填字段，在终端提示输入；
+       图片控件支持公网 URL 或本地图片路径（本地图片会先上传换 media_id）。
+    ③ 自动提交表单：先调用通用提交工具；如果流程预测返回需要审批人/抄送人，
+       提示输入 userId，补齐 target_select_actioners 后重新提交。
 
 运行：
     python test_general_form_submission_client.py
@@ -13,9 +15,11 @@ import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 
@@ -138,7 +142,9 @@ DINGTALK_CLIENT_SECRET = "Jb62fhFXPku0BHzj7e6s_U5oN7dSQfqcPULtq8i-2awi5NVzedjlZV
 # TARGET_FORM_NAME = "招聘需求"
 # TARGET_FORM_NAME = "绩效自评"
 # ......
-TARGET_FORM_NAME = "设备巡检"
+# TARGET_FORM_NAME = "设备巡检"
+# ......
+TARGET_FORM_NAME = "供应商合同"
 
 
 # 名称匹配方式：False = 优先精确、其次包含匹配；True = 仅精确匹配
@@ -328,6 +334,147 @@ def display_control_label(control: dict[str, Any]) -> str:
     return label or component
 
 
+# ---------- 图片上传（DDPhotoField 本地文件） ----------
+
+_access_token: str | None = None
+_access_token_expires_at = 0.0
+
+IMAGE_CONTENT_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+
+
+def get_access_token() -> str:
+    """获取并缓存钉钉企业内部应用 accessToken（测试客户端直连上传用）。"""
+    global _access_token
+    global _access_token_expires_at
+
+    now = time.monotonic()
+    if _access_token and now < _access_token_expires_at:
+        return _access_token
+
+    with httpx.Client(timeout=30) as client:
+        response = client.post(
+            "https://api.dingtalk.com/v1.0/oauth2/accessToken",
+            json={
+                "appKey": DINGTALK_CLIENT_ID,
+                "appSecret": DINGTALK_CLIENT_SECRET,
+            },
+        )
+
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"获取 accessToken 失败：HTTP {response.status_code}, "
+            f"{response.text[:500]}"
+        )
+
+    data = response.json()
+    token = data.get("accessToken")
+    if not token:
+        raise RuntimeError(f"钉钉未返回 accessToken：{data}")
+
+    expire_in = int(data.get("expireIn", 7200))
+    _access_token = token
+    _access_token_expires_at = time.monotonic() + max(expire_in - 300, 60)
+    return token
+
+
+def upload_local_image(file_path: str) -> str:
+    """上传本地图片，返回 DDPhotoField 可用的 media_id。
+
+    说明：
+        - 使用钉钉 media/upload 接口；
+        - 仅支持 jpg/jpeg/png/gif/bmp，最大 20MB；
+        - 返回值已在流程预测接口中验证过可被 DDPhotoField 接受。
+    """
+    path = Path(file_path).expanduser()
+
+    if not path.is_file():
+        raise ValueError(f"文件不存在：{path}")
+
+    suffix = path.suffix.lower()
+    content_type = IMAGE_CONTENT_TYPES.get(suffix)
+    if not content_type:
+        raise ValueError(
+            "仅支持 jpg/jpeg/png/gif/bmp 图片：" + path.name
+        )
+
+    if path.stat().st_size > 20 * 1024 * 1024:
+        raise ValueError(f"图片不能超过 20MB：{path}")
+
+    access_token = get_access_token()
+
+    with httpx.Client(timeout=60) as client:
+        response = client.post(
+            "https://oapi.dingtalk.com/media/upload",
+            params={"access_token": access_token, "type": "image"},
+            files={
+                "media": (
+                    path.name,
+                    path.read_bytes(),
+                    content_type,
+                )
+            },
+        )
+
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"图片上传失败：HTTP {response.status_code}, "
+            f"{response.text[:500]}"
+        )
+
+    data = response.json()
+    if data.get("errcode") not in (0, None):
+        raise RuntimeError(
+            f"图片上传失败：errcode={data.get('errcode')}, "
+            f"errmsg={data.get('errmsg')}"
+        )
+
+    media_id = data.get("media_id")
+    if not media_id:
+        raise RuntimeError(f"图片上传未返回 media_id：{data}")
+
+    print(f"  已上传图片：{path.name} -> {media_id}")
+    return str(media_id)
+
+
+def resolve_photo_values(raw: str) -> list[str]:
+    """把 DDPhotoField 输入解析成 URL/media_id 列表。
+
+    每一项可以是：
+        - http:// 或 https:// 开头的公网图片 URL
+        - 本地图片路径（会上传并转成 media_id）
+    """
+    items = [
+        part.strip().strip('"').strip("'")
+        for part in raw.replace("，", ",").split(",")
+        if part.strip()
+    ]
+    if not items:
+        raise ValueError("至少输入一个图片 URL 或本地路径")
+
+    values: list[str] = []
+
+    for item in items:
+        if item.startswith(("http://", "https://")):
+            values.append(item)
+            continue
+
+        if Path(item).expanduser().is_file():
+            values.append(upload_local_image(item))
+            continue
+
+        raise ValueError(
+            f"不是 http(s) URL，也不是存在的本地文件：{item}"
+        )
+
+    return values
+
+
 def prompt_required_value(control: dict[str, Any]) -> Any:
     """按控件类型在终端提示输入一个必填值。"""
     component = control.get("componentName") or ""
@@ -445,19 +592,12 @@ def prompt_required_value(control: dict[str, Any]) -> Any:
             raise ValueError("至少输入一个 ID")
         return values
 
-    # 图片：传公网 URL 列表
+    # 图片：传公网 URL 或本地路径（本地路径会先上传换 media_id）
     if component == "DDPhotoField":
         raw = input(
-            f"  {label}（公网图片 URL，多个用逗号分隔）："
+            f"  {label}（图片 URL 或本地文件路径，多个用逗号分隔）："
         ).strip()
-        values = [
-            part.strip()
-            for part in raw.replace("，", ",").split(",")
-            if part.strip()
-        ]
-        if not values:
-            raise ValueError("至少输入一个图片 URL")
-        return values
+        return resolve_photo_values(raw)
 
     # 附件：需要钉盘 spaceId/fileId，不能只给本地路径
     if component == "DDAttachment":
@@ -516,6 +656,67 @@ def collect_manual_values(
                 print(f"  输入有误：{exc}")
 
     return values
+
+
+def prompt_target_select_actioners(
+    nodes: list[dict[str, Any]],
+) -> list[dict[str, Any]] | None:
+    """为必选自选审批人/抄送人节点提示输入 userId。
+
+    返回：
+        成功：[{"actionerKey": "...", "actionerUserIds": [...]}]
+        取消/未输入：None
+    """
+    print("\n该表单需要选择审批人/抄送人：")
+    actioners: list[dict[str, Any]] = []
+
+    for node in nodes:
+        activity_name = (
+            node.get("activityName")
+            or node.get("activityId")
+            or "审批节点"
+        )
+        actor_type = node.get("actorType") or "approver"
+        actor_key = str(node.get("actorKey") or "").strip()
+
+        if not actor_key:
+            print(f"  节点 {activity_name} 缺少 actorKey，无法提交。")
+            return None
+
+        role = (
+            "审批人"
+            if actor_type == "approver"
+            else "抄送人"
+            if actor_type == "notifier"
+            else actor_type
+        )
+
+        if activity_name == role:
+            prompt_label = role
+        else:
+            prompt_label = f"{activity_name}（{role}）"
+
+        raw = input(
+            f"  {prompt_label} userId，多个用逗号分隔："
+        ).strip()
+        user_ids = [
+            part.strip()
+            for part in raw.replace("，", ",").split(",")
+            if part.strip()
+        ]
+
+        if not user_ids:
+            print("  至少输入一个 userId。")
+            return None
+
+        actioners.append(
+            {
+                "actionerKey": actor_key,
+                "actionerUserIds": user_ids,
+            }
+        )
+
+    return actioners
 
 
 # ==================== 四、主流程三步 ====================
@@ -628,6 +829,7 @@ def step2_collect_form_values(
                 print(f"  {key} = {value!r}")
         else:
             print("  （无，将使用工具的自动填充测试值）")
+        print("（如果该表单有必选自选审批人/抄送人，提交后会再提示 userId）")
         try:
             answer = input(
                 "\n确认提交？输入 y 继续，其他退出："
@@ -660,25 +862,59 @@ async def step3_submit_form(
     else:
         auto_fill_missing = not form_values
 
-    submit_args = {
-        "form_name": form.get("name") or TARGET_FORM_NAME,
-        "process_code": str(form.get("processCode") or ""),
-        "originator_user_id": ORIGINATOR_USER_ID,
-        "dept_id": ORIGINATOR_DEPT_ID,
-        "form_values": form_values,
-        "schema": schema,
-        "auto_fill_missing": auto_fill_missing,
-        "confirmed": SUBMIT_CONFIRMED,
-    }
+    target_select_actioners: list[dict[str, Any]] = []
+    submit_result: dict[str, Any] | None = None
+    max_attempts = 3
 
-    try:
-        submit_result = parse_tool_result(
-            await submit_tool_obj.ainvoke(submit_args)
-        )
-    except Exception as exc:  # noqa: BLE001
-        print(f"调用提交工具异常：{exc}")
-        if not SUBMIT_CONFIRMED:
-            print("（这是预期的护栏：confirmed=False 时工具会拒绝真正提交）")
+    for attempt in range(1, max_attempts + 1):
+        submit_args = {
+            "form_name": form.get("name") or TARGET_FORM_NAME,
+            "process_code": str(form.get("processCode") or ""),
+            "originator_user_id": ORIGINATOR_USER_ID,
+            "dept_id": ORIGINATOR_DEPT_ID,
+            "form_values": form_values,
+            "schema": schema,
+            "auto_fill_missing": auto_fill_missing,
+            "confirmed": SUBMIT_CONFIRMED,
+            "target_select_actioners": target_select_actioners or None,
+        }
+
+        try:
+            submit_result = parse_tool_result(
+                await submit_tool_obj.ainvoke(submit_args)
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"调用提交工具异常：{exc}")
+            if not SUBMIT_CONFIRMED:
+                print("（这是预期的护栏：confirmed=False 时工具会拒绝真正提交）")
+            return None
+
+        # 流程预测发现必选自选审批人/抄送人：提示输入后重新提交。
+        if submit_result.get("stage") != "need_approvers":
+            break
+
+        nodes = submit_result.get("targetSelectNodes") or []
+        if not nodes:
+            print("该表单需要选择审批人/抄送人，但工具没有返回节点信息。")
+            return None
+
+        try:
+            actioners = prompt_target_select_actioners(nodes)
+        except (EOFError, KeyboardInterrupt):
+            print("\n已取消。")
+            return None
+
+        if not actioners:
+            return None
+
+        target_select_actioners.extend(actioners)
+        print("\n已补充审批人/抄送人，正在重新提交...")
+
+    if submit_result is None:
+        return None
+
+    if submit_result.get("stage") == "need_approvers":
+        print("多次提交仍需要审批人/抄送人，已停止。")
         return None
 
     show("提交结果", submit_result)

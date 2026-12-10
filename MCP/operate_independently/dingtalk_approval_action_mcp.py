@@ -1,0 +1,361 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from typing import Any
+
+import httpx
+from mcp.server.fastmcp import FastMCP
+
+
+mcp = FastMCP("dingtalk-approval-action")
+
+DINGTALK_API_BASE = "https://api.dingtalk.com"
+
+_access_token: str | None = None
+_access_token_expires_at = 0.0
+_token_lock = asyncio.Lock()
+
+
+def get_required_env(name: str) -> str:
+    """读取必需的环境变量。"""
+    value = os.getenv(name)
+
+    if not value:
+        raise RuntimeError(f"缺少环境变量：{name}")
+
+    return value
+
+
+async def get_access_token() -> str:
+    """获取并缓存钉钉企业内部应用 accessToken。"""
+    global _access_token
+    global _access_token_expires_at
+
+    now = time.monotonic()
+
+    if _access_token and now < _access_token_expires_at:
+        return _access_token
+
+    async with _token_lock:
+        now = time.monotonic()
+
+        if _access_token and now < _access_token_expires_at:
+            return _access_token
+
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.post(
+                f"{DINGTALK_API_BASE}/v1.0/oauth2/accessToken",
+                json={
+                    "appKey": get_required_env("DINGTALK_CLIENT_ID"),
+                    "appSecret": get_required_env("DINGTALK_CLIENT_SECRET"),
+                },
+            )
+
+        if response.status_code != 200:
+            raise RuntimeError(
+                "获取 accessToken 失败："
+                f"HTTP {response.status_code}, "
+                f"{response.text[:1000]}"
+            )
+
+        data = response.json()
+        token = data.get("accessToken")
+
+        if not token:
+            raise RuntimeError(f"钉钉未返回 accessToken：{data}")
+
+        expire_in = int(data.get("expireIn", 7200))
+
+        _access_token = token
+        _access_token_expires_at = (
+            time.monotonic() + max(expire_in - 300, 60)
+        )
+
+        return token
+
+
+async def dingtalk_request(
+    method: str,
+    path: str,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """统一调用钉钉新版 OpenAPI。"""
+    access_token = await get_access_token()
+
+    headers = dict(kwargs.pop("headers", {}))
+    headers["x-acs-dingtalk-access-token"] = access_token
+    headers["Content-Type"] = "application/json"
+
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.request(
+            method,
+            f"{DINGTALK_API_BASE}{path}",
+            headers=headers,
+            **kwargs,
+        )
+
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"钉钉接口调用失败：{method} {path}，"
+            f"HTTP {response.status_code}, "
+            f"{response.text[:1500]}"
+        )
+
+    data = response.json()
+
+    if not isinstance(data, dict):
+        raise RuntimeError(f"钉钉返回格式异常：{data}")
+
+    return data
+
+
+async def get_instance_detail(
+    process_instance_id: str,
+) -> dict[str, Any]:
+    """查询单个审批实例详情。"""
+    data = await dingtalk_request(
+        "GET",
+        "/v1.0/workflow/processInstances",
+        params={"processInstanceId": process_instance_id},
+    )
+
+    result = data.get("result")
+
+    if not isinstance(result, dict):
+        raise RuntimeError(f"审批实例详情返回异常：{data}")
+
+    return result
+
+
+@mcp.tool()
+async def dingtalk_list_pending_approvals(
+    user_id: str,
+    process_codes: list[str],
+    days: int = 120,
+) -> dict[str, Any]:
+    """
+    查询指定用户在指定审批模板中的待处理任务。
+
+    该工具使用标准版接口：
+    1. 按 processCode 查询运行中的审批实例；
+    2. 获取每个实例详情；
+    3. 筛选 userId 等于指定用户且状态为 RUNNING 的任务。
+
+    标准版只能查询传入的审批模板，不能自动发现企业全部模板。
+    days 最大为 120。
+
+    返回：
+        success、count、items。
+    """
+    if not user_id.strip():
+        raise ValueError("user_id 不能为空")
+
+    if not process_codes:
+        raise ValueError("process_codes 不能为空")
+
+    if not 1 <= days <= 120:
+        raise ValueError("days 必须在 1 到 120 之间")
+
+    now_ms = int(time.time() * 1000)
+    start_ms = now_ms - days * 24 * 60 * 60 * 1000
+
+    items: list[dict[str, Any]] = []
+    seen_tasks: set[tuple[str, str]] = set()
+
+    for process_code in process_codes:
+        if not process_code.strip():
+            continue
+
+        next_token = 0
+
+        while True:
+            data = await dingtalk_request(
+                "POST",
+                "/v1.0/workflow/processes/instanceIds/query",
+                json={
+                    "processCode": process_code,
+                    "startTime": start_ms,
+                    "endTime": now_ms,
+                    "nextToken": next_token,
+                    "maxResults": 20,
+                    "statuses": ["RUNNING"],
+                },
+            )
+
+            result = data.get("result") or {}
+            instance_ids = result.get("list") or []
+
+            for instance_id in instance_ids:
+                detail = await get_instance_detail(str(instance_id))
+
+                tasks = detail.get("tasks") or []
+
+                for task in tasks:
+                    task_user_id = str(task.get("userId") or "")
+                    task_status = str(task.get("status") or "")
+                    task_id = str(task.get("taskId") or "")
+
+                    if task_user_id != user_id:
+                        continue
+
+                    if task_status != "RUNNING":
+                        continue
+
+                    unique_key = (str(instance_id), task_id)
+
+                    if unique_key in seen_tasks:
+                        continue
+
+                    seen_tasks.add(unique_key)
+
+                    items.append(
+                        {
+                            "processCode": process_code,
+                            "processInstanceId": str(instance_id),
+                            "taskId": task.get("taskId"),
+                            "taskStatus": task_status,
+                            "title": detail.get("title"),
+                            "instanceStatus": detail.get("status"),
+                            "originatorUserId": detail.get(
+                                "originatorUserId"
+                            ),
+                            "originatorDeptName": detail.get(
+                                "originatorDeptName"
+                            ),
+                            "processCreateTime": detail.get("createTime"),
+                            "taskCreateTime": task.get("createTime"),
+                            "formComponentValues": detail.get(
+                                "formComponentValues"
+                            )
+                            or [],
+                            "pcUrl": task.get("pcUrl"),
+                            "mobileUrl": task.get("mobileUrl"),
+                        }
+                    )
+
+            new_token = result.get("nextToken")
+
+            if new_token in (None, "", 0, "0"):
+                break
+
+            next_token = int(new_token)
+
+    items.sort(key=lambda item: str(item.get("taskCreateTime") or ""))
+
+    return {
+        "success": True,
+        "count": len(items),
+        "items": items,
+        "scope": {
+            "userId": user_id,
+            "processCodes": process_codes,
+            "days": days,
+        },
+    }
+
+
+@mcp.tool()
+async def dingtalk_execute_approval_task(
+    process_instance_id: str,
+    task_id: int,
+    actioner_user_id: str,
+    result: str,
+    remark: str,
+    confirmed: bool,
+) -> dict[str, Any]:
+    """
+    同意或拒绝一条钉钉审批任务。
+
+    这是会真实改变审批状态的写操作。
+    只有用户明确确认后，才能将 confirmed 设置为 true。
+
+    result 只能为：
+        agree：同意
+        refuse：拒绝
+
+    remark 为审批意见。
+    传空字符串或不传内容时，不会向钉钉发送 remark 字段，
+    因为钉钉不接受空字符串的审批意见。
+
+    执行前会重新查询实例详情，并确认：
+    1. taskId 属于该审批实例；
+    2. actionerUserId 是该任务处理人；
+    3. 任务状态仍为 RUNNING。
+    """
+    if not confirmed:
+        raise ValueError("用户尚未明确确认操作，已取消。")
+
+    if result not in {"agree", "refuse"}:
+        raise ValueError("result 必须是 agree 或 refuse")
+
+    if not process_instance_id.strip():
+        raise ValueError("process_instance_id 不能为空")
+
+    if not actioner_user_id.strip():
+        raise ValueError("actioner_user_id 不能为空")
+
+    # 去掉首尾空白，纯空格也视为没有意见
+    clean_remark = remark.strip()
+
+    if len(clean_remark) > 1024:
+        raise ValueError("审批意见不能超过 1024 个字符")
+
+    detail = await get_instance_detail(process_instance_id)
+
+    tasks = detail.get("tasks") or []
+
+    matched_task = next(
+        (
+            task
+            for task in tasks
+            if str(task.get("taskId") or "") == str(task_id)
+            and str(task.get("userId") or "") == actioner_user_id
+            and str(task.get("status") or "") == "RUNNING"
+        ),
+        None,
+    )
+
+    if matched_task is None:
+        raise RuntimeError(
+            "未找到属于该用户的待处理任务。"
+            "任务可能已处理、已取消，或 taskId 不正确。"
+        )
+
+    payload: dict[str, Any] = {
+        "processInstanceId": process_instance_id,
+        "taskId": int(task_id),
+        "actionerUserId": actioner_user_id,
+        "result": result,
+    }
+
+    # 关键：钉钉会拒绝空字符串 remark，有内容才传
+    if clean_remark:
+        payload["remark"] = clean_remark
+
+    data = await dingtalk_request(
+        "POST",
+        "/v1.0/workflow/processInstances/execute",
+        json=payload,
+    )
+
+    return {
+        "success": bool(data.get("success")),
+        "operationResult": data.get("result"),
+        "result": result,
+        "processInstanceId": process_instance_id,
+        "taskId": int(task_id),
+        "actionerUserId": actioner_user_id,
+        "remark": clean_remark or None,
+        "message": (
+            "审批任务操作成功"
+            if data.get("success")
+            else "钉钉未确认操作成功"
+        ),
+        "rawResponse": data,
+    }
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")

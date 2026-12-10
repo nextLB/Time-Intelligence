@@ -1,0 +1,9 @@
+{
+  "SchemaVersion": 1,
+  "ProductName": "Agent Harness",
+  "ShortName": "Harness",
+  "Version": "V1.1",
+  "AndroidVersionCode": 2,
+  "AndroidPackageName": "com.example.agentharness",
+  "SettingsAppName": "Agent Harness V1.0"
+}

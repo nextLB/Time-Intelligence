@@ -1,0 +1,678 @@
+"""钉钉通用表单测试客户端。
+
+主流程分三步：
+    ① 查询审批表单：按名称找到表单，拿到 processCode 和 schema。
+    ② 获取用户输入参数：根据 schema 的必填字段，在终端提示输入。
+    ③ 自动提交表单：把 form_values 传给 dingtalk_submit_general_form。
+
+运行：
+    python test_general_form_submission_client.py
+"""
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from langchain_mcp_adapters.client import MultiServerMCPClient
+
+
+# ==================== 一、配置区 ====================
+
+DINGTALK_CLIENT_ID = "dingwhe0uqdkqbozi33g"
+DINGTALK_CLIENT_SECRET = "Jb62fhFXPku0BHzj7e6s_U5oN7dSQfqcPULtq8i-2awi5NVzedjlZVSDB4U_yq6O"
+
+# 要测试的表单名称；可选示例：
+# 补卡申请 / 加班 / 用章申请 / MCP联调测试一 / 进出办公场所申请
+TARGET_FORM_NAME = "进出办公场所申请"
+
+# 名称匹配方式：False = 优先精确、其次包含匹配；True = 仅精确匹配
+EXACT_MATCH = False
+
+# 查询范围：留空表示企业全部表单；填写 userId 则只看该员工可见表单
+TARGET_USER_ID = ""
+
+# 查找时每页数量，范围 1-100
+MAX_RESULTS = 100
+
+# 发起人信息
+ORIGINATOR_USER_ID = "025861424151672834"
+ORIGINATOR_DEPT_ID = 1
+
+# 预先写死的控件值，格式 {控件label: 值}。
+# 交互模式只提示“必填且这里没有值”的字段；选填字段不会自动填。
+# 例如「进出办公场所申请」：
+# FORM_VALUES = {
+#     '["预计进入时间","预计离开时间"]': ["2026-12-10 09:00", "2026-12-10 18:00"],
+#     "当前体温": "36.5",
+# }
+FORM_VALUES: dict[str, Any] = {}
+
+# 非交互模式下，缺失值是否自动填充测试值
+AUTO_FILL_MISSING = True
+
+# 是否在终端里交互式补齐必填字段
+MANUAL_INPUT = True
+
+# 交互模式下，提交前是否再确认一次
+CONFIRM_BEFORE_SUBMIT = True
+
+# 是否允许真实提交
+# False：以 confirmed=False 调用，只预检，不创建实例。
+# True：会真实创建审批实例，请确认表单和值无误后再用。
+SUBMIT_CONFIRMED = True
+
+MCP_SERVER_PATH = str(
+    Path(__file__).resolve().with_name("general_form_submission_mcp.py")
+)
+
+
+# ==================== 二、MCP 结果处理 ====================
+
+def configure_console_utf8() -> None:
+    """Windows 控制台统一用 UTF-8，避免中文乱码。"""
+    if sys.platform != "win32":
+        return
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+
+
+def parse_tool_result(result: Any) -> dict[str, Any]:
+    """把 MCP 工具返回的 content/JSON 统一解析成 dict。"""
+    if hasattr(result, "content"):
+        result = result.content
+
+    if isinstance(result, dict):
+        return result
+
+    if isinstance(result, str):
+        text = result.strip()
+    elif isinstance(result, list):
+        texts: list[str] = []
+        for block in result:
+            if isinstance(block, dict) and block.get("text"):
+                texts.append(str(block["text"]))
+            elif hasattr(block, "text") and block.text:
+                texts.append(str(block.text))
+        text = "\n".join(texts).strip()
+    else:
+        return {
+            "success": False,
+            "error": f"无法识别的 MCP 返回类型：{type(result)}",
+            "rawResult": str(result),
+        }
+
+    if not text:
+        return {"success": False, "error": "MCP 工具返回了空内容"}
+
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return {"success": False, "error": text}
+
+    if not isinstance(data, dict):
+        return {
+            "success": False,
+            "error": "MCP 工具返回的 JSON 不是对象",
+            "rawResult": data,
+        }
+
+    return data
+
+
+def find_tool(tools: list[Any], name: str) -> Any:
+    """按名称从 MCP 工具列表中找到工具对象。"""
+    for tool in tools:
+        if tool.name == name:
+            return tool
+
+    raise RuntimeError(
+        f"未找到工具：{name}\n"
+        f"当前工具：{[tool.name for tool in tools]}"
+    )
+
+
+def show(title: str, data: Any) -> None:
+    """打印一个带标题的 JSON/对象，超长时截断。"""
+    print("-" * 88)
+    print(title)
+    print("-" * 88)
+    if isinstance(data, (dict, list)):
+        text = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+    else:
+        text = str(data)
+    if len(text) > 4000:
+        text = text[:4000] + f"\n...（已截断，原长度 {len(text)}）"
+    print(text)
+    print()
+
+
+def print_control_summary(schema: dict[str, Any]) -> None:
+    """打印 schema 里的控件列表，包含套件子控件。"""
+    controls = schema.get("controls") or []
+    print(f"  控件数量：{schema.get('controlCount') or len(controls)}")
+
+    for control in controls:
+        component = control.get("componentName") or ""
+        label = control.get("label") or "（无label）"
+        required = "必填" if control.get("required") else "选填"
+        biz_type = control.get("bizType") or ""
+        options = control.get("options") or []
+
+        extra_parts: list[str] = []
+        if biz_type:
+            extra_parts.append(f"bizType：{biz_type}")
+        if options:
+            extra_parts.append(f"选项：{' / '.join(str(o) for o in options)}")
+        extra = ("  " + "；".join(extra_parts)) if extra_parts else ""
+
+        print(f"    - [{component}] {label}（{required}）{extra}")
+
+        for child in control.get("children") or []:
+            child_component = child.get("componentName") or ""
+            child_label = child.get("label") or "（无label）"
+            child_required = "必填" if child.get("required") else "选填"
+            child_biz_type = child.get("bizType") or ""
+            child_extra = (
+                f"  bizType：{child_biz_type}" if child_biz_type else ""
+            )
+            print(
+                f"        - [{child_component}] {child_label}"
+                f"（{child_required}）{child_extra}"
+            )
+
+
+# ==================== 三、终端输入（第二步用） ====================
+
+class UnsupportedControlError(RuntimeError):
+    """当前交互输入不支持的控件类型。"""
+
+
+def display_control_label(control: dict[str, Any]) -> str:
+    """把 DDDateRangeField 的 JSON 数组 label 显示得更友好。"""
+    label = str(control.get("label") or "").strip()
+    component = control.get("componentName") or ""
+
+    if label.startswith("[") and label.endswith("]"):
+        try:
+            parts = json.loads(label)
+        except json.JSONDecodeError:
+            parts = None
+        if isinstance(parts, list):
+            text = " / ".join(str(part) for part in parts if part)
+            if text:
+                return text
+
+    return label or component
+
+
+def prompt_required_value(control: dict[str, Any]) -> Any:
+    """按控件类型在终端提示输入一个必填值。"""
+    component = control.get("componentName") or ""
+    label = display_control_label(control)
+    options = [str(option) for option in control.get("options") or []]
+
+    # 文本类
+    if component in (
+        "TextField",
+        "TextareaField",
+        "PhoneField",
+    ):
+        value = input(f"  {label}：").strip()
+        if not value:
+            raise ValueError("不能为空")
+        return value
+
+    # 数字/金额/评分
+    if component in ("NumberField", "MoneyField", "StarRatingField"):
+        value = input(f"  {label}（数字）：").strip()
+        if not value:
+            raise ValueError("不能为空")
+        try:
+            float(value)
+        except ValueError as exc:
+            raise ValueError("请输入数字") from exc
+        return value
+
+    # 日期
+    if component == "DDDateField":
+        fmt = control.get("format") or "yyyy-MM-dd 或 yyyy-MM-dd HH:mm"
+        value = input(f"  {label}（格式 {fmt}）：").strip()
+        if not value:
+            raise ValueError("不能为空")
+        return value
+
+    # 日期区间
+    if component == "DDDateRangeField":
+        fmt = control.get("format") or "yyyy-MM-dd 或 yyyy-MM-dd HH:mm"
+        raw = input(
+            f"  {label}（两个时间，逗号分隔，格式 {fmt}）："
+        ).strip()
+        parts = [
+            part.strip()
+            for part in raw.replace("，", ",").split(",")
+            if part.strip()
+        ]
+        if len(parts) != 2:
+            raise ValueError("时间区间需要两个值，用逗号分隔")
+        return parts
+
+    # 单选
+    if component == "DDSelectField":
+        if options:
+            print("  可选值：")
+            for index, option in enumerate(options, 1):
+                print(f"    {index}. {option}")
+            raw = input(f"  请选择 {label}（序号或值）：").strip()
+            if raw.isdigit() and 1 <= int(raw) <= len(options):
+                return options[int(raw) - 1]
+            if raw and raw in options:
+                return raw
+            raise ValueError("请输入序号或选项值：" + " / ".join(options))
+
+        value = input(
+            f"  {label}（该控件没有返回选项，请输入有效值）："
+        ).strip()
+        if not value:
+            raise ValueError("不能为空")
+        return value
+
+    # 多选
+    if component == "DDMultiSelectField":
+        if options:
+            print("  可选值：")
+            for index, option in enumerate(options, 1):
+                print(f"    {index}. {option}")
+            raw = input(f"  请选择 {label}（多个用逗号分隔）：").strip()
+            selected: list[str] = []
+            for part in raw.replace("，", ",").split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                if part.isdigit() and 1 <= int(part) <= len(options):
+                    selected.append(options[int(part) - 1])
+                elif part in options:
+                    selected.append(part)
+                else:
+                    raise ValueError(
+                        "值不在选项中：" + " / ".join(options)
+                    )
+            if not selected:
+                raise ValueError("至少选择一个值")
+            return selected
+
+        raw = input(f"  {label}（多个用逗号分隔）：").strip()
+        values = [
+            part.strip()
+            for part in raw.replace("，", ",").split(",")
+            if part.strip()
+        ]
+        if not values:
+            raise ValueError("至少输入一个值")
+        return values
+
+    # 联系人 / 部门：都传 ID 列表
+    if component in ("InnerContactField", "DepartmentField"):
+        raw = input(f"  {label}（ID，多个用逗号分隔）：").strip()
+        values = [
+            part.strip()
+            for part in raw.replace("，", ",").split(",")
+            if part.strip()
+        ]
+        if not values:
+            raise ValueError("至少输入一个 ID")
+        return values
+
+    # 图片：传公网 URL 列表
+    if component == "DDPhotoField":
+        raw = input(
+            f"  {label}（公网图片 URL，多个用逗号分隔）："
+        ).strip()
+        values = [
+            part.strip()
+            for part in raw.replace("，", ",").split(",")
+            if part.strip()
+        ]
+        if not values:
+            raise ValueError("至少输入一个图片 URL")
+        return values
+
+    # 附件：需要钉盘 spaceId/fileId，不能只给本地路径
+    if component == "DDAttachment":
+        raise UnsupportedControlError(
+            f"{label} 是 DDAttachment，需要先上传到审批钉盘拿到 "
+            "spaceId/fileId；当前交互测试不支持本地路径直传。"
+            "请在 FORM_VALUES 里手动提供文件对象，或在钉钉客户端提交。"
+        )
+
+    # 当前通用工具还没有稳定格式的特殊控件
+    if component in (
+        "TimeAndLocationField",
+        "CRMCustomerField",
+        "CalculateField",
+    ):
+        raise UnsupportedControlError(
+            f"{label} 是 {component}，当前通用工具还没有稳定的输入格式；"
+            "请先在 FORM_VALUES 里手动提供正确格式，或在钉钉客户端提交。"
+        )
+
+    raise UnsupportedControlError(
+        f"{label} 的控件类型 {component or '未知'} 当前交互测试不支持；"
+        "请在 FORM_VALUES 里手动提供。"
+    )
+
+
+def collect_manual_values(
+    schema: dict[str, Any],
+    initial: dict[str, Any],
+) -> dict[str, Any]:
+    """交互式补齐 schema 中所有必填但没有值的字段。"""
+    values = dict(initial)
+
+    for control in schema.get("controls") or []:
+        if not control.get("required"):
+            continue
+
+        component = control.get("componentName") or ""
+
+        if component == "TextNote":
+            continue
+
+        key = str(control.get("label") or "").strip() or component
+
+        if key in values and values[key] not in (None, "", [], {}):
+            continue
+
+        label = display_control_label(control)
+        print(f"\n必填字段：{label}（{component}）")
+
+        while True:
+            try:
+                values[key] = prompt_required_value(control)
+                break
+            except ValueError as exc:
+                print(f"  输入有误：{exc}")
+
+    return values
+
+
+# ==================== 四、主流程三步 ====================
+
+async def step1_find_form(
+    find_tool_obj: Any,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """第一步：按名称查询审批表单。
+
+    返回：
+        成功：(form, schema)
+        失败：None
+    """
+    print("\n" + "=" * 88)
+    print(f"① 查询审批表单：{TARGET_FORM_NAME}")
+    print("=" * 88)
+
+    find_result = parse_tool_result(
+        await find_tool_obj.ainvoke(
+            {
+                "form_name": TARGET_FORM_NAME,
+                "exact_match": EXACT_MATCH,
+                "user_id": TARGET_USER_ID,
+                "max_results": MAX_RESULTS,
+                "include_raw": False,
+            }
+        )
+    )
+
+    if not find_result.get("found"):
+        print(f"未找到表单：{find_result.get('message') or find_result}")
+        names = find_result.get("availableNames") or []
+        if names:
+            print("\n企业内可用表单名称：")
+            for name in names:
+                print(f"  - {name}")
+        return None
+
+    forms = find_result.get("forms") or []
+    if not forms:
+        print("接口返回 found=True 但 forms 为空，无法继续。")
+        return None
+
+    form = forms[0]
+    process_code = str(form.get("processCode") or "")
+    schema = form.get("schema")
+
+    print(f"找到表单：{form.get('name')}（匹配数 {find_result.get('matchCount')}）")
+    print(f"processCode：{process_code or '无'}")
+
+    support = form.get("submissionSupport") or {}
+    if support:
+        print(
+            "提交方式："
+            f"{support.get('mode')}（autoSubmit={support.get('autoSubmit')}）"
+        )
+        suite_types = support.get("suiteTypes") or []
+        if suite_types:
+            print(f"套件类型：{' / '.join(str(item) for item in suite_types)}")
+        if support.get("clientUrl"):
+            print(f"客户端提交地址：{support.get('clientUrl')}")
+
+    if not schema or not schema.get("success"):
+        print(f"\nschema 获取失败：{form.get('schemaError') or '未知错误'}")
+        return None
+
+    print()
+    print_control_summary(schema)
+    return form, schema
+
+
+def step2_collect_form_values(
+    form: dict[str, Any],
+    schema: dict[str, Any],
+) -> dict[str, Any] | None:
+    """第二步：获取用户输入参数。
+
+    返回：
+        成功：form_values
+        取消/不支持：None
+    """
+    support = form.get("submissionSupport") or {}
+    auto_submit = support.get("autoSubmit", True)
+    form_values = dict(FORM_VALUES)
+
+    # 只有普通表单才需要交互输入；假勤/业务套件会直接走客户端提示。
+    if MANUAL_INPUT and auto_submit:
+        try:
+            form_values = collect_manual_values(schema, form_values)
+        except UnsupportedControlError as exc:
+            print(f"\n无法继续：{exc}")
+            return None
+        except (EOFError, KeyboardInterrupt):
+            print("\n已取消输入。")
+            return None
+
+    # 提交前确认，避免误触真实创建。
+    if MANUAL_INPUT and CONFIRM_BEFORE_SUBMIT and auto_submit:
+        print("\n即将提交的表单值：")
+        for key, value in form_values.items():
+            print(f"  {key} = {value!r}")
+        try:
+            answer = input(
+                "\n确认提交？输入 y 继续，其他退出："
+            ).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\n已取消。")
+            return None
+        if answer != "y":
+            print("已取消。")
+            return None
+
+    return form_values
+
+
+async def step3_submit_form(
+    submit_tool_obj: Any,
+    form: dict[str, Any],
+    schema: dict[str, Any],
+    form_values: dict[str, Any],
+) -> dict[str, Any] | None:
+    """第三步：调用通用提交工具，打印并解释结果。"""
+    print("\n" + "=" * 88)
+    print("③ 自动提交表单（通用工具）")
+    print("=" * 88)
+
+    submit_args = {
+        "form_name": form.get("name") or TARGET_FORM_NAME,
+        "process_code": str(form.get("processCode") or ""),
+        "originator_user_id": ORIGINATOR_USER_ID,
+        "dept_id": ORIGINATOR_DEPT_ID,
+        "form_values": form_values,
+        "schema": schema,
+        "auto_fill_missing": (not MANUAL_INPUT) and AUTO_FILL_MISSING,
+        "confirmed": SUBMIT_CONFIRMED,
+    }
+
+    try:
+        submit_result = parse_tool_result(
+            await submit_tool_obj.ainvoke(submit_args)
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"调用提交工具异常：{exc}")
+        if not SUBMIT_CONFIRMED:
+            print("（这是预期的护栏：confirmed=False 时工具会拒绝真正提交）")
+        return None
+
+    show("提交结果", submit_result)
+
+    skipped = submit_result.get("skippedControls") or []
+    if skipped:
+        print("已跳过的选填套件控件（不填也可提交）：")
+        for item in skipped:
+            print(f"  - [{item.get('componentName')}] {item.get('control')}")
+        print()
+
+    stage = submit_result.get("stage")
+
+    if submit_result.get("submitted"):
+        print(f"提交成功，instanceId：{submit_result.get('instanceId')}")
+    elif stage == "unsupported_suite":
+        print("该表单包含钉钉业务/假勤套件控件，通用接口不能自动提交。")
+        suite_types = submit_result.get("suiteTypes") or []
+        if suite_types:
+            print(f"套件类型：{' / '.join(str(item) for item in suite_types)}")
+        for reason in submit_result.get("reasons") or []:
+            print(
+                f"  - [{reason.get('componentName')}] "
+                f"{reason.get('control')}：{reason.get('reason')}"
+            )
+        client_url = submit_result.get("clientUrl") or form.get("url")
+        if client_url:
+            print(f"请在钉钉客户端提交：{client_url}")
+    elif stage == "precheck":
+        print("预检不通过：该表单无法通过公开接口自动提交。")
+        for reason in submit_result.get("reasons") or []:
+            print(
+                f"  - [{reason.get('componentName')}] "
+                f"{reason.get('control')}：{reason.get('reason')}"
+            )
+    elif stage == "confirm":
+        print("预检通过，可以提交。")
+        print("当前 SUBMIT_CONFIRMED=False，未真正提交。")
+        print(
+            "若确认要真实创建审批，请把顶部 SUBMIT_CONFIRMED 改为 True 再运行。"
+        )
+    else:
+        print(f"提交失败，stage：{stage}")
+        if submit_result.get("reason"):
+            print(f"原因：{submit_result.get('reason')}")
+        elif submit_result.get("error"):
+            print(f"原因：{submit_result.get('error')}")
+
+    return submit_result
+
+
+async def main() -> None:
+    """启动 MCP Server，然后依次执行三步。"""
+    configure_console_utf8()
+
+    if (
+        not DINGTALK_CLIENT_ID
+        or not DINGTALK_CLIENT_SECRET
+        or DINGTALK_CLIENT_ID.startswith("请填写")
+        or DINGTALK_CLIENT_SECRET.startswith("请填写")
+    ):
+        raise RuntimeError(
+            "请先在 Client 文件顶部填写 DINGTALK_CLIENT_ID 和 "
+            "DINGTALK_CLIENT_SECRET。"
+        )
+
+    if not Path(MCP_SERVER_PATH).is_file():
+        raise FileNotFoundError(f"找不到 MCP Server 文件：{MCP_SERVER_PATH}")
+
+    env = dict(os.environ)
+    env["DINGTALK_CLIENT_ID"] = DINGTALK_CLIENT_ID
+    env["DINGTALK_CLIENT_SECRET"] = DINGTALK_CLIENT_SECRET
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["FASTMCP_LOG_LEVEL"] = "ERROR"
+
+    mcp_config = {
+        "dingtalk_general_form": {
+            "command": sys.executable,
+            "args": [MCP_SERVER_PATH],
+            "transport": "stdio",
+            "env": env,
+        }
+    }
+
+    print("=" * 88)
+    print("钉钉通用表单：查询 + 输入 + 提交")
+    print("=" * 88)
+    print(f"目标表单：{TARGET_FORM_NAME}")
+    print(
+        "真实提交："
+        + ("是" if SUBMIT_CONFIRMED else "否（confirmed=False，仅预检）")
+    )
+    print(f"终端交互输入：{'是' if MANUAL_INPUT else '否'}")
+    print("\n正在启动钉钉通用表单 MCP Server...")
+
+    client = MultiServerMCPClient(mcp_config)
+    tools = await client.get_tools()
+
+    print("\n已加载 MCP 工具：")
+    for tool in tools:
+        print(f"- {tool.name}")
+
+    find_tool_obj = find_tool(tools, "dingtalk_find_approval_form_by_name")
+    submit_tool_obj = find_tool(tools, "dingtalk_submit_general_form")
+
+    # 第一步：查询审批表单
+    found = await step1_find_form(find_tool_obj)
+    if found is None:
+        return
+
+    form, schema = found
+
+    # 第二步：获取用户输入参数
+    form_values = step2_collect_form_values(form, schema)
+    if form_values is None:
+        return
+
+    # 第三步：自动提交表单
+    await step3_submit_form(
+        submit_tool_obj=submit_tool_obj,
+        form=form,
+        schema=schema,
+        form_values=form_values,
+    )
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

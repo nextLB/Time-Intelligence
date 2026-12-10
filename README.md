@@ -27,6 +27,8 @@ Use side
 
 After successfully registering and logging in, the following screen will appear.
 
+<img src="docs/images/quick_start_one.png" alt="登录成功后的主界面" width="700">
+
 ## Basic use
 
 

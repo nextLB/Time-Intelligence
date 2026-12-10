@@ -37,15 +37,20 @@ Now you can start using it for real.
 
 ### connect
 
-### text chat
+Open the menu in the top left corner of the interface, click on Connection Settings, and the following window will pop up. Then just enter the corresponding sk-key to connect.
 
-### image understanding
+<img src="docs/images/basic_use_connect_one.png" alt="准备输入sk-key进行连接的窗口界面" width="700">
+
+
+After that, you can chat with text, images, and more in the box below.
 
 ### tool call
 
+Currently, the entire Agent Harness still supports calling a variety of tools, such as all kinds of command-line operations on the user side, connecting to and using the company's DingTalk MCP tools, and so on.
 
 ## Package and release
 
+Currently, the project can mainly be packaged and released on the Windows system platform.
 
 ### windows of windows
 

@@ -1198,6 +1198,9 @@ async def dingtalk_submit_general_form(
         "message": "表单校验未通过，未提交到钉钉"
     }
 
+    说明：如果最终没有任何可提交字段（例如整张表单都是选填，且
+    auto_fill_missing=False），也会返回 stage="precheck"，不会调用钉钉。
+
     ==================== 返回结构：假勤/业务套件 ====================
     {
         "success": False,
@@ -1319,7 +1322,20 @@ async def dingtalk_submit_general_form(
 
     reasons.extend(value_problems)
 
-    # 7. 本地预检：有必填缺失或值格式问题时，不调用钉钉。
+    # 7. 本地预检：有必填缺失、值格式问题，或没有任何可提交字段时，不调用钉钉。
+    if not component_values:
+        reasons.append(
+            {
+                "control": "",
+                "componentName": "",
+                "bizType": "",
+                "reason": (
+                    "没有可提交的字段值；请在 form_values 中至少提供一个字段，"
+                    "或设置 auto_fill_missing=True"
+                ),
+            }
+        )
+
     if reasons:
         return {
             "success": False,

@@ -24,9 +24,122 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 DINGTALK_CLIENT_ID = "dingwhe0uqdkqbozi33g"
 DINGTALK_CLIENT_SECRET = "Jb62fhFXPku0BHzj7e6s_U5oN7dSQfqcPULtq8i-2awi5NVzedjlZVSDB4U_yq6O"
 
+"""
+  ====================================================================================================
+  钉钉通用表单提交能力清单
+  ====================================================================================================
+  总计：76 个可见审批模板
+    A. 可以直接自动提交：27 个（含 MCP联调测试一）
+    B. 可以提交，但需要手动补必填值：18 个
+    C. 不能通过通用工具提交：31 个
+    D. schema 获取失败：0 个
+
+  ====================================================================================================
+  A. 可以直接自动提交（27 个）
+  ====================================================================================================
+  序号  表单名称                      备注
+  ----------------------------------------------------------------------------------------------------
+  1     工作总结
+  2     招聘需求
+  3     绩效自评
+  4     用车申请
+  5     物品领用
+  6     通用审批
+  7     采购
+  8     名片印制申请
+  9     紧急问题速报
+  10    体验极速审批-申请单示例
+  11    业绩日报
+  12    办公场所消毒通风
+  13    防疫物资申领
+  14    状态异常人员报备单
+  15    物品入库单
+  16    报销申请
+  17    易招聘-招聘需求
+  18    易招聘-录用审批
+  19    发薪审批
+  20    日常报销                      会跳过可选 DDBizSuite，需实测
+  21    差旅报销                      会跳过可选 DDBizSuite，需实测
+  22    通知供应商发货单
+  23    采购单
+  24    客户工单
+  25    客户收货确认单
+  26    访客登记
+  27    MCP联调测试一                 已验证可提交
+
+  ====================================================================================================
+  B. 可以提交，但需要手动补必填值（18 个）
+  ====================================================================================================
+  序号  表单名称              需要补的字段
+  ----------------------------------------------------------------------------------------------------
+  1     项目立项申请          项目负责人、部门配备需求、["期望启动时间","计划结束时间"]、立项申请书附件
+  2     设备巡检              设备图片
+  3     售后工单              故障图片
+  4     进出办公场所申请      ["预计进入时间","预计离开时间"]
+  5     复工申请单            ["当前时间","当前地点"]
+  6     健康承诺书            部门、["当前时间","当前地点"]
+  7     问题反馈              客户
+  8     发起订购              客户、订购金额
+  9     物品领用申请          物品品类、物品名称、单位
+  10    来料检验单            送检员、检验员
+  11    来料不良处理单        检验单号
+  12    项目总结              项目负责人、项目组成员
+  13    项目节点进度汇报      项目负责人、项目组成员、进度表、图纸、代码等源文件附件
+  14    薪酬调整申请          所属部门
+  15    调薪审批              调薪员工
+  16    定薪审批              定薪员工
+  17    供应商合同            附件
+  18    客户合同              附件
+
+  ====================================================================================================
+  C. 不能通过通用工具提交（31 个）
+  ====================================================================================================
+  序号  表单名称              原因 / 套件类型
+  ----------------------------------------------------------------------------------------------------
+  1     请假                  DDHolidayField
+  2     补卡申请              attendance.supply
+  3     加班                  attendance.batchovertime
+  4     报销                  RecipientAccountField
+  5     备用金申请            InvoiceField、RecipientAccountField
+  6     付款申请              RecipientAccountField、dingtalk.businessFinance.payment
+  7     出差                  alitrip.business
+  8     外出                  attendance.goout
+  9     调岗申请              hrm.transfer
+  10    离职交接              hrm.handOver
+  11    入职审批              hrm.hire
+  12    转正                  hrm.regular
+  13    离职申请              hrm.termination
+  14    拜访记录              attendance.goout
+  15    合同审批申请          open.com.dd.suite.icontract
+  16    用章申请              open.com.dd.suite.seal
+  17    子管理员权限申请      official.permissionApply
+  18    商旅报销              alitrip.reimbursement
+  19    付款单                dingtalk.businessFinance.payment
+  20    收款单                dingtalk.businessFinance.collection
+  21    备用金                dingtalk.businessFinance.reserve
+  22    备用金核销            dingtalk.businessFinance.reserveVerification
+  23    备用金还款            dingtalk.businessFinance.reserveReturned
+  24    应收单                dingtalk.businessFinance.receivable
+  25    应收坏账              dingtalk.businessFinance.badDebt
+  26    应收回款              dingtalk.businessFinance.returned
+  27    应付单                dingtalk.businessFinance.payable
+  28    应付实付              dingtalk.businessFinance.payablePayment
+  29    应付免付              dingtalk.businessFinance.noPayment
+  30    转账申请              dingtalk.businessFinance.transfer
+  31    修改个人档案          dingtalk.hrm.integratedSuite
+
+  ---
+
+"""
 # 要测试的表单名称；可选示例：
 # 补卡申请 / 加班 / 用章申请 / MCP联调测试一 / 进出办公场所申请
-TARGET_FORM_NAME = "进出办公场所申请"
+# TARGET_FORM_NAME = "进出办公场所申请"
+# TARGET_FORM_NAME = "工作总结"
+# TARGET_FORM_NAME = "招聘需求"
+# TARGET_FORM_NAME = "绩效自评"
+# ......
+TARGET_FORM_NAME = "设备巡检"
+
 
 # 名称匹配方式：False = 优先精确、其次包含匹配；True = 仅精确匹配
 EXACT_MATCH = False
@@ -499,11 +612,22 @@ def step2_collect_form_values(
             print("\n已取消输入。")
             return None
 
+    # 整张表单没有必填字段时，form_values 可能为空；
+    # 第三步会自动改用 auto_fill_missing=True，避免空 formComponentValues。
+    if MANUAL_INPUT and auto_submit and not form_values:
+        print(
+            "\n该表单没有必填字段，也没有预先提供 FORM_VALUES；"
+            "将使用工具的自动填充测试值提交。"
+        )
+
     # 提交前确认，避免误触真实创建。
     if MANUAL_INPUT and CONFIRM_BEFORE_SUBMIT and auto_submit:
         print("\n即将提交的表单值：")
-        for key, value in form_values.items():
-            print(f"  {key} = {value!r}")
+        if form_values:
+            for key, value in form_values.items():
+                print(f"  {key} = {value!r}")
+        else:
+            print("  （无，将使用工具的自动填充测试值）")
         try:
             answer = input(
                 "\n确认提交？输入 y 继续，其他退出："
@@ -529,6 +653,13 @@ async def step3_submit_form(
     print("③ 自动提交表单（通用工具）")
     print("=" * 88)
 
+    # 手动模式下如果 form_values 为空，自动填充一次：
+    # 否则钉钉会返回 400 MissingformComponentValues。
+    if not MANUAL_INPUT:
+        auto_fill_missing = AUTO_FILL_MISSING
+    else:
+        auto_fill_missing = not form_values
+
     submit_args = {
         "form_name": form.get("name") or TARGET_FORM_NAME,
         "process_code": str(form.get("processCode") or ""),
@@ -536,7 +667,7 @@ async def step3_submit_form(
         "dept_id": ORIGINATOR_DEPT_ID,
         "form_values": form_values,
         "schema": schema,
-        "auto_fill_missing": (not MANUAL_INPUT) and AUTO_FILL_MISSING,
+        "auto_fill_missing": auto_fill_missing,
         "confirmed": SUBMIT_CONFIRMED,
     }
 

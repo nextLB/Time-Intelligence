@@ -1,4 +1,14 @@
-# Agent Harness
+
+<div align="center">
+
+  <!-- Logo 图片。你需要准备一张图片，放到你的项目里，然后修改 src 路径 -->
+  <img src="docs/images/logo.png" alt="Agent Harness Logo" width="120" />
+
+  <!-- 项目大标题 -->
+  <h1>Agent Harness</h1>
+
+  
+</div>
 
 
 ## Install

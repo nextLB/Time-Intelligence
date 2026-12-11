@@ -2,12 +2,29 @@
 <div align="center">
 
   <!-- Logo 图片。你需要准备一张图片，放到你的项目里，然后修改 src 路径 -->
-  <img src="docs/images/logo.png" alt="Agent Harness Logo" width="120" />
+  <img src="docs/images/logo.png" alt="Agent Harness Logo" width="240" />
 
   <!-- 项目大标题 -->
   <h1>Agent Harness</h1>
 
+  <!-- 一句话标语（Slogan） -->
+  <p>🚀 面向真人与 AI Agent 的 自动化运行框架 —— 纯终端向导 · 工具调用 · 多端分发 · 双角色工作流。</p>
   
+  <!-- 徽章（Badges），点击徽章还可以跳转链接 -->
+  <p>
+    <img src="https://img.shields.io/badge/Python-3.13-blue" alt="Python Version" />
+  </p>
+
+  <!-- 导航链接 -->
+  <p>
+    <a href="#install">安装</a> · 
+    <a href="#quick-start">快速上手</a> · 
+    <a href="#basic-use">基本使用</a> · 
+    <a href="#package-and-release">打包发布</a> · 
+    <a href="#common-questions-and-answers">常见问题</a> · 
+    中文 | <a href="#english">English</a>
+  </p>
+
 </div>
 
 

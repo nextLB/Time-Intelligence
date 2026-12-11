@@ -39,6 +39,10 @@ TOOL_DISPLAY_NAMES = {
     "dingtalk_get_user_detail": "钉钉用户详情",
     "dingtalk_list_user_visible_approval_templates": "钉钉审批模板",
     "dingtalk_get_approval_form_schema": "钉钉表单结构",
+    "dingtalk_find_approval_form_by_name": "钉钉通用表单查询",
+    "dingtalk_submit_general_form": "提交钉钉通用表单",
+    "list_conversation_files": "会话附件列表",
+    "read_conversation_file": "读取会话 PDF",
 }
 
 
@@ -82,6 +86,23 @@ _ARG_KEYS = {
         "process_code",
         "detail_mode",
         "save",
+    ),
+    "dingtalk_find_approval_form_by_name": (
+        "form_name",
+        "exact_match",
+        "user_id",
+    ),
+    "dingtalk_submit_general_form": (
+        "form_name",
+        "process_code",
+        "originator_user_id",
+        "dept_id",
+    ),
+    "list_conversation_files": (),
+    "read_conversation_file": (
+        "file_name",
+        "start_page",
+        "end_page",
     ),
 }
 
@@ -187,7 +208,15 @@ def summarize_tool_result(
 
     parts: list[str] = []
 
-    for key in ("message", "instanceId", "count", "cancelled"):
+    for key in (
+        "message",
+        "instanceId",
+        "count",
+        "found",
+        "matchCount",
+        "stage",
+        "cancelled",
+    ):
         value = data.get(key)
 
         if value is None or value == "":

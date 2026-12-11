@@ -140,6 +140,7 @@ def _compact_schema_controls(controls) -> list[dict]:
             "id": control.get("id") or "",
             "label": control.get("label") or "",
             "bizAlias": control.get("bizAlias") or "",
+            "bizType": control.get("bizType") or "",
             "required": bool(control.get("required")),
             "placeholder": control.get("placeholder") or "",
             "options": options[:30],
@@ -1330,3 +1331,573 @@ def dingtalk_get_approval_form_schema(
     )
 
     return _json_result(payload)
+
+
+# ============================================================
+# 工具：通用表单查询
+# ============================================================
+
+@tool
+def dingtalk_find_approval_form_by_name(
+    form_name: str,
+    exact_match: bool = False,
+    user_id: str = "",
+    max_results: int = 100,
+) -> str:
+    """按名称查找钉钉审批表单，返回 schema 和提交能力。
+
+    用户要提交某个审批表单时，先调用本工具。
+    - user_id 留空时查询企业全部表单。
+    - 返回 submissionSupport.autoSubmit=true 时，才能调用
+      dingtalk_submit_general_form。
+    - autoSubmit=false 时不要尝试提交，向用户说明
+      suiteTypes、reasons 和 clientUrl。
+    - schema.controls 中提供字段 label、类型、是否必填、选项；
+      form_values 的 key 优先使用 label，也兼容 id/bizAlias。
+    """
+    form_name = str(form_name or "").strip()
+
+    if not form_name:
+        return _json_result({
+            "success": False,
+            "error": "form_name 不能为空",
+        })
+
+    if not DINGTALK_CLIENT_ID or not DINGTALK_CLIENT_SECRET:
+        return _json_result({
+            "success": False,
+            "error": (
+                "钉钉应用未配置：请检查 config.py 或 .env 中的 "
+                "DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET。"
+            ),
+        })
+
+    emit_tool_progress("正在查询钉钉审批模板…")
+    _prepare_env()
+    mcp_tools = _load_mcp_module()
+
+    try:
+        result = _run_async(
+            mcp_tools.dingtalk_find_approval_form_by_name(
+                form_name=form_name,
+                exact_match=exact_match,
+                user_id=user_id,
+                max_results=max_results,
+                include_raw=False,
+            ),
+            timeout=DINGTALK_QUERY_TIMEOUT,
+        )
+    except Exception as exc:
+        logger.exception(
+            f"查询钉钉通用表单失败 form_name={form_name!r}"
+        )
+        return _json_result({
+            "success": False,
+            "error": f"查询钉钉表单失败：{exc}",
+        })
+
+    for form in result.get("forms") or []:
+        schema = form.get("schema")
+        if isinstance(schema, dict):
+            schema["controls"] = _compact_schema_controls(
+                schema.get("controls") or []
+            )
+
+    result["userMessage"] = _build_general_form_find_message(result)
+    emit_tool_progress("钉钉表单查询完成")
+    return _json_result(result)
+
+
+# ============================================================
+# 工具：提交通用表单
+# ============================================================
+
+@tool
+def dingtalk_submit_general_form(
+    form_name: str,
+    process_code: str,
+    form_values: dict | None = None,
+    target_select_actioners: list[dict] | None = None,
+    originator_user_id: str = "",
+    dept_id: int = 0,
+) -> str:
+    """提交钉钉通用审批表单。
+
+    使用流程：
+    1. 先用 dingtalk_find_approval_form_by_name 查表单；
+    2. 按 schema.controls[].label 组装 form_values；缺少必填字段时
+       先向用户询问，不要编造值；
+    3. 附件字段（DDAttachment）可以直接把钉钉附件对象放进 form_values，
+       例如 [{"spaceId": "...", "fileName": "...", "fileSize": "...",
+       "fileType": "...", "fileId": "..."}]；
+       也可以写 ["@attach:会话附件文件名"]，Agent 会先把本地文件
+       上传到钉钉审批钉盘，再替换成附件对象；
+    4. 图片字段（DDPhotoField）可以使用公网 URL、media_id，
+       或 ["@file:会话附件文件名"]，Agent 会先上传到钉钉 media；
+    5. stage=need_approvers 时向用户索要审批人/抄送人 userId，
+       再带 target_select_actioners 重新调用，格式：
+       [{"actionerKey": "manual_sid-...",
+         "actionerUserIds": ["userId1", "userId2"]}]；
+    6. 预检通过后 App 会弹窗确认，用户取消则不会提交。
+    """
+    form_name = str(form_name or "").strip()
+    process_code = str(process_code or "").strip()
+
+    if not process_code:
+        return _json_result({
+            "success": False,
+            "error": "process_code 不能为空",
+        })
+
+    if not DINGTALK_CLIENT_ID or not DINGTALK_CLIENT_SECRET:
+        return _json_result({
+            "success": False,
+            "error": (
+                "钉钉应用未配置：请检查 config.py 或 .env 中的 "
+                "DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET。"
+            ),
+        })
+
+    session = current_session.get()
+
+    if session is None:
+        return _json_result({
+            "success": False,
+            "error": "当前工具不在用户会话上下文中。",
+        })
+
+    uid = session.resolve_dingtalk_user_id(originator_user_id)
+
+    if not uid:
+        return _json_result({
+            "success": False,
+            "need_originator_user_id": True,
+            "message": (
+                "请先向用户询问发起人的钉钉 userId"
+                "（不是手机号，也不是姓名）。"
+            ),
+        })
+
+    dept = session.resolve_dingtalk_dept_id(dept_id)
+
+    if dept <= 0:
+        return _json_result({
+            "success": False,
+            "need_dept_id": True,
+            "message": "请先向用户询问发起人的钉钉部门 ID。",
+        })
+
+    values = dict(form_values or {})
+
+    if not isinstance(values, dict):
+        return _json_result({
+            "success": False,
+            "error": "form_values 必须是对象",
+        })
+
+    _prepare_env()
+    mcp_tools = _load_mcp_module()
+
+    uploaded_files: dict[str, str] = {}
+    uploaded_attachments: dict[str, dict] = {}
+
+    emit_tool_progress("正在处理表单附件…")
+
+    try:
+        values = _replace_general_form_file_markers(
+            session=session,
+            user_id=uid,
+            value=values,
+            mcp_tools=mcp_tools,
+            uploaded=uploaded_files,
+            attachments=uploaded_attachments,
+        )
+    except Exception as exc:
+        logger.exception("通用表单附件上传失败")
+        return _json_result({
+            "success": False,
+            "error": f"附件上传失败：{exc}",
+        })
+
+    emit_tool_progress("正在预检钉钉表单…")
+
+    try:
+        precheck = _run_async(
+            mcp_tools.dingtalk_submit_general_form(
+                form_name=form_name,
+                process_code=process_code,
+                originator_user_id=uid,
+                dept_id=dept,
+                form_values=values,
+                schema=None,
+                auto_fill_missing=False,
+                confirmed=False,
+                target_select_actioners=target_select_actioners,
+            ),
+            timeout=DINGTALK_QUERY_TIMEOUT,
+        )
+    except Exception as exc:
+        logger.exception(
+            f"钉钉通用表单预检失败 form_name={form_name!r}"
+        )
+        return _json_result({
+            "success": False,
+            "error": f"表单预检失败：{exc}",
+        })
+
+    if isinstance(precheck.get("formComponentValues"), list):
+        precheck["formComponentValues"] = _compact_form_values(
+            precheck["formComponentValues"]
+        )
+
+    if precheck.get("stage") != "confirm":
+        precheck["userMessage"] = _build_general_form_submit_message(
+            precheck
+        )
+        return _json_result(precheck)
+
+    details = _format_general_form_confirmation(
+        precheck,
+        uid,
+        dept,
+        uploaded_files,
+        uploaded_attachments,
+    )
+
+    emit_tool_progress("等待 App 确认提交钉钉表单…")
+
+    status = session.request_client_confirmation(
+        name="dingtalk_submit_general_form",
+        title="确认提交钉钉表单",
+        text=f"即将提交钉钉表单「{form_name}」，请确认以下信息：",
+        details=details,
+    )
+
+    if status != "confirmed":
+        messages = {
+            "cancelled": "用户取消了提交，表单未提交。",
+            "timeout": "等待用户确认超时，表单未提交。",
+            "unavailable": "客户端不可用，表单未提交。",
+        }
+
+        return _json_result({
+            "success": False,
+            "submitted": False,
+            "cancelled": status == "cancelled",
+            "formName": form_name,
+            "processCode": process_code,
+            "message": messages.get(
+                status,
+                "用户未确认，表单未提交。",
+            ),
+        })
+
+    emit_tool_progress("正在提交钉钉表单…")
+
+    try:
+        final = _run_async(
+            mcp_tools.dingtalk_submit_general_form(
+                form_name=form_name,
+                process_code=process_code,
+                originator_user_id=uid,
+                dept_id=dept,
+                form_values=values,
+                schema=None,
+                auto_fill_missing=False,
+                confirmed=True,
+                target_select_actioners=target_select_actioners,
+            ),
+            timeout=DINGTALK_QUERY_TIMEOUT,
+        )
+    except Exception as exc:
+        logger.exception(
+            f"钉钉通用表单提交失败 form_name={form_name!r}"
+        )
+        return _json_result({
+            "success": False,
+            "submitted": False,
+            "formName": form_name,
+            "processCode": process_code,
+            "error": f"表单提交失败：{exc}",
+        })
+
+    if isinstance(final.get("formComponentValues"), list):
+        final["formComponentValues"] = _compact_form_values(
+            final["formComponentValues"]
+        )
+
+    final["userMessage"] = _build_general_form_submit_message(final)
+
+    logger.info(
+        "钉钉通用表单提交完成 "
+        f"form_name={form_name!r} "
+        f"process_code={process_code} "
+        f"submitted={final.get('submitted')} "
+        f"stage={final.get('stage')} "
+        f"instanceId={final.get('instanceId')}"
+    )
+
+    return _json_result(final)
+
+
+# ============================================================
+# 通用表单辅助函数
+# ============================================================
+
+def _build_general_form_find_message(result: dict) -> str:
+    if not result.get("found"):
+        return str(result.get("message") or "未找到匹配的表单")
+
+    forms = result.get("forms") or []
+
+    if not forms:
+        return str(result.get("message") or "未找到匹配的表单")
+
+    if len(forms) > 1:
+        names = "、".join(
+            str(form.get("name") or "")
+            for form in forms[:10]
+        )
+        return (
+            f"找到 {len(forms)} 个匹配表单：{names}。"
+            "请让用户确认具体是哪一个。"
+        )
+
+    form = forms[0]
+    support = form.get("submissionSupport") or {}
+
+    if support.get("autoSubmit"):
+        message = f"已找到表单「{form.get('name')}」，可以填写并提交。"
+
+        hints = support.get("valueHints") or []
+        if hints:
+            hint_text = "、".join(
+                str(item.get("control") or "")
+                for item in hints
+                if item.get("control")
+            )
+            if hint_text:
+                message += f" 需要额外提供值的控件：{hint_text}。"
+
+        return message
+
+    suite_types = "、".join(support.get("suiteTypes") or [])
+    reasons = "；".join(
+        str(item.get("reason") or "")
+        for item in (support.get("reasons") or [])
+        if item.get("reason")
+    )
+    client_url = support.get("clientUrl") or form.get("url") or ""
+
+    message = (
+        f"表单「{form.get('name')}」不能通过通用接口自动提交。"
+    )
+
+    if suite_types:
+        message += f" 套件类型：{suite_types}。"
+
+    if reasons:
+        message += f" 原因：{reasons}"
+
+    if client_url:
+        message += f" 请在钉钉客户端打开：{client_url}"
+
+    return message
+
+
+def _build_general_form_submit_message(result: dict) -> str:
+    if result.get("submitted"):
+        return f"表单已提交，实例 ID：{result.get('instanceId')}"
+
+    stage = result.get("stage")
+
+    if stage == "unsupported_suite":
+        suite_types = "、".join(result.get("suiteTypes") or [])
+        reasons = "；".join(
+            str(item.get("reason") or "")
+            for item in (result.get("reasons") or [])
+            if item.get("reason")
+        )
+        client_url = result.get("clientUrl") or ""
+        message = (
+            f"该表单不能通过通用接口自动提交。套件类型：{suite_types}。"
+            f"原因：{reasons}。"
+        )
+        if client_url:
+            message += f"请在钉钉客户端打开：{client_url}"
+        return message
+
+    if stage == "precheck":
+        reasons = "；".join(
+            f"{item.get('control') or ''}：{item.get('reason') or ''}"
+            for item in (result.get("reasons") or [])
+        )
+        message = f"表单预检未通过：{reasons}"
+
+        hints = result.get("valueHints") or []
+        if hints:
+            hint_text = "；".join(
+                f"{item.get('control') or ''}：{item.get('hint') or ''}"
+                for item in hints
+                if item.get("hint")
+            )
+            if hint_text:
+                message += f"。补充提示：{hint_text}"
+
+        return message
+
+    if stage == "need_approvers":
+        nodes = result.get("targetSelectNodes") or []
+        names = "、".join(
+            str(
+                node.get("activityName")
+                or node.get("activityId")
+                or "审批节点"
+            )
+            for node in nodes
+        )
+        return (
+            f"该表单还需要选择审批人/抄送人：{names}。"
+            "请向用户索要 userId，再带 target_select_actioners 重试。"
+        )
+
+    if stage in ("forecast_api", "api"):
+        return (
+            f"提交失败："
+            f"{result.get('reason') or result.get('message') or ''}"
+        )
+
+    return str(result.get("message") or "表单处理完成")
+
+
+def _format_general_form_confirmation(
+    result: dict,
+    uid: str,
+    dept: int,
+    uploaded: dict[str, str],
+    attachments: dict[str, dict],
+) -> str:
+    lines = [
+        f"表单：{result.get('formName') or ''}",
+        f"processCode：{result.get('processCode') or ''}",
+        f"发起人：{uid}",
+        f"部门 ID：{dept}",
+        "字段：",
+    ]
+
+    values = result.get("formComponentValues") or []
+
+    for item in values[:20]:
+        name = str(item.get("name") or "")
+        value = str(item.get("value") or "")
+
+        if len(value) > 200:
+            value = value[:200] + "…"
+
+        lines.append(f"  {name}：{value}")
+
+    if len(values) > 20:
+        lines.append(f"  … 另有 {len(values) - 20} 个字段")
+
+    skipped = result.get("skippedControls") or []
+
+    if skipped:
+        lines.append("将跳过：")
+        for item in skipped[:10]:
+            lines.append(
+                f"  {item.get('control') or ''}"
+                f"（{item.get('componentName') or ''}）"
+            )
+
+    if uploaded:
+        lines.append("图片：")
+        for name, media_id in uploaded.items():
+            lines.append(f"  {name} -> media_id={media_id}")
+
+    if attachments:
+        lines.append("附件：")
+        for name, item in attachments.items():
+            lines.append(
+                f"  {name} -> fileId={item.get('fileId')}"
+            )
+
+    return "\n".join(lines)
+
+
+def _resolve_session_attachment(session, file_name: str) -> Path:
+    store = session.history_store
+
+    if store is None or not session.conversation_id:
+        raise RuntimeError("当前会话没有附件目录")
+
+    files_dir = store.files_dir(session.conversation_id)
+    safe_name = Path(str(file_name or "")).name
+    path = (files_dir / safe_name).resolve()
+
+    if path.parent != files_dir.resolve():
+        raise RuntimeError("非法的附件路径")
+
+    if not path.is_file():
+        raise RuntimeError(f"附件不存在：{safe_name}")
+
+    return path
+
+
+def _replace_general_form_file_markers(
+    session,
+    user_id: str,
+    value,
+    mcp_tools,
+    uploaded: dict[str, str],
+    attachments: dict[str, dict],
+):
+    if isinstance(value, str) and value.startswith("@attach:"):
+        name = value[len("@attach:"):].strip()
+        path = _resolve_session_attachment(session, name)
+        attachment = _run_async(
+            mcp_tools.upload_approval_attachment(
+                user_id,
+                str(path),
+            ),
+            timeout=DINGTALK_QUERY_TIMEOUT,
+        )
+        attachments[name] = attachment
+        return attachment
+
+    if isinstance(value, str) and value.startswith("@file:"):
+        name = value[len("@file:"):].strip()
+        path = _resolve_session_attachment(session, name)
+        media_id = _run_async(
+            mcp_tools.upload_local_image(str(path)),
+            timeout=DINGTALK_TIMEOUT + 60,
+        )
+        uploaded[name] = media_id
+        return media_id
+
+    if isinstance(value, list):
+        return [
+            _replace_general_form_file_markers(
+                session,
+                user_id,
+                item,
+                mcp_tools,
+                uploaded,
+                attachments,
+            )
+            for item in value
+        ]
+
+    if isinstance(value, dict):
+        return {
+            key: _replace_general_form_file_markers(
+                session,
+                user_id,
+                item,
+                mcp_tools,
+                uploaded,
+                attachments,
+            )
+            for key, item in value.items()
+        }
+
+    return value

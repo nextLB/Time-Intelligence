@@ -40,6 +40,21 @@ _WINDOWS_RESERVED_NAMES = {
 }
 _MAX_FILENAME_CHARS = 120
 
+_IMAGE_SUFFIXES = {
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif",
+}
+
+_IMAGE_MIME_SUFFIX = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/bmp": ".bmp",
+    "image/gif": ".gif",
+}
+
+# 图片保存和 PDF 完成可能在不同线程同时写 manifest
+_manifest_lock = threading.Lock()
+
 
 class FileReceiveError(Exception):
     """文件接收业务错误，message 可直接回传客户端。"""
@@ -396,6 +411,7 @@ class FileReceiveManager:
                 self._append_manifest(
                     state.final_dir,
                     {
+                        "kind": "pdf",
                         "upload_id": state.upload_id,
                         "original_name": state.file_name,
                         "stored_name": stored_name,
@@ -530,43 +546,85 @@ class FileReceiveManager:
 
     @staticmethod
     def _append_manifest(files_dir: Path, record: dict) -> None:
-        manifest_path = files_dir / FILE_UPLOAD_MANIFEST_NAME
-        data: dict = {"uploads": []}
+        with _manifest_lock:
+            manifest_path = files_dir / FILE_UPLOAD_MANIFEST_NAME
+            data: dict = {"uploads": []}
 
-        if manifest_path.exists():
-            try:
-                raw = json.loads(
-                    manifest_path.read_text(encoding="utf-8")
-                )
-                if isinstance(raw, dict):
-                    data = raw
-            except Exception:
-                logger.warning(
-                    f"读取文件清单失败，将重建：{manifest_path}",
-                    exc_info=True,
-                )
-
-        uploads = data.get("uploads")
-
-        if not isinstance(uploads, list):
-            uploads = []
-
-        uploads.append(record)
-        data["uploads"] = uploads
-
-        tmp_path = manifest_path.with_name(
-            manifest_path.name + ".tmp"
-        )
-
-        try:
-            tmp_path.write_text(
-                json.dumps(data, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            os.replace(tmp_path, manifest_path)
-        finally:
-            if tmp_path.exists():
+            if manifest_path.exists():
                 try:
-                    tmp_path.unlink()
-                except OSError:
-                    pass
+                    raw = json.loads(
+                        manifest_path.read_text(encoding="utf-8")
+                    )
+                    if isinstance(raw, dict):
+                        data = raw
+                except Exception:
+                    logger.warning(
+                        f"读取文件清单失败，将重建：{manifest_path}",
+                        exc_info=True,
+                    )
+
+            uploads = data.get("uploads")
+
+            if not isinstance(uploads, list):
+                uploads = []
+
+            uploads.append(record)
+            data["uploads"] = uploads
+
+            tmp_path = manifest_path.with_name(
+                manifest_path.name + ".tmp"
+            )
+
+            try:
+                tmp_path.write_text(
+                    json.dumps(
+                        data,
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                os.replace(tmp_path, manifest_path)
+            finally:
+                if tmp_path.exists():
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
+
+
+def save_image_attachment(
+    files_dir: Path,
+    file_name: str,
+    mime: str,
+    data: bytes,
+) -> dict:
+    """把 App 传来的图片保存到会话 .files，并写入 manifest。"""
+    if not data:
+        raise FileReceiveError("图片内容为空")
+
+    safe_name = sanitize_filename(file_name or "image")
+    suffix = Path(safe_name).suffix.lower()
+
+    if suffix not in _IMAGE_SUFFIXES:
+        suffix = _IMAGE_MIME_SUFFIX.get(
+            str(mime or "").lower(),
+            ".png",
+        )
+        safe_name = Path(safe_name).stem + suffix
+
+    files_dir.mkdir(parents=True, exist_ok=True)
+    final_path = _unique_path(files_dir, safe_name)
+    final_path.write_bytes(data)
+
+    record = {
+        "kind": "image",
+        "original_name": file_name or final_path.name,
+        "stored_name": final_path.name,
+        "size": len(data),
+        "mime": str(mime or ""),
+        "uploaded_at": _now_iso(),
+    }
+
+    FileReceiveManager._append_manifest(files_dir, record)
+    return record

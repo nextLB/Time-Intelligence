@@ -1,5 +1,6 @@
 """用户会话：保存对话上下文、调用大模型与 RAG 向量库。"""
 
+import base64
 import json
 import logging
 import threading
@@ -38,7 +39,7 @@ from config import (
 
 from account_store import make_history_key
 from conversation_store import ConversationStore
-from file_receive import FileReceiveManager
+from file_receive import FileReceiveManager, save_image_attachment
 from RAG import ChromaRAG
 from tool_runtime import (
     current_session,
@@ -1409,6 +1410,55 @@ class UserSession:
                 "message": str(exc),
             })
 
+    def _save_incoming_images(
+        self,
+        images: list[dict] | None,
+    ) -> list[dict]:
+        """把 App 发来的图片保存到当前会话 .files，供表单附件使用。"""
+        if self.history_store is None or not self.conversation_id:
+            return []
+
+        files_dir = self.history_store.files_dir(
+            self.conversation_id
+        )
+
+        saved: list[dict] = []
+
+        for image in images or []:
+            if not isinstance(image, dict):
+                continue
+
+            data_b64 = image.get("data") or ""
+
+            if not data_b64:
+                continue
+
+            try:
+                raw = base64.b64decode(data_b64, validate=True)
+            except Exception:
+                continue
+
+            try:
+                saved.append(
+                    save_image_attachment(
+                        files_dir=files_dir,
+                        file_name=str(
+                            image.get("name") or "image.png"
+                        ),
+                        mime=str(
+                            image.get("mime") or "image/png"
+                        ),
+                        data=raw,
+                    )
+                )
+            except Exception:
+                logger.exception(
+                    f"user_id={self.user_id} "
+                    "保存 App 图片失败"
+                )
+
+        return saved
+
     def handle_multimodal_hybrid(
         self,
         text: str,
@@ -1417,6 +1467,8 @@ class UserSession:
         """执行一轮多模态推理：文本 + 图片送入模型，流式返回文本。"""
         if not self.alive:
             return
+
+        self._save_incoming_images(images)
 
         display_text = text.strip() or "请描述这张图片。"
 

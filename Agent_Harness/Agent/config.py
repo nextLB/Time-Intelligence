@@ -105,6 +105,26 @@ SYSTEM_PROMPT = (
     "再调用 dingtalk_get_approval_form_schema（只接受 processCode）。"
     "用户要求保存表单时，在 schema 工具里设置 save=true；"
     "用户要求完整详细模式时设置 detail_mode=full。"
+    "10、通用钉钉表单：用户要提交任意审批表单时，先调用 "
+    "dingtalk_find_approval_form_by_name（user_id 留空，查企业全部）。"
+    "submissionSupport.autoSubmit=true 时，按 schema.controls[].label "
+    "收集用户明确提供的字段值，再调用 dingtalk_submit_general_form；"
+    "autoSubmit=false 时不要尝试提交，向用户说明 suiteTypes、"
+    "reasons 和 clientUrl。缺少必填字段时逐项询问，禁止编造字段值。"
+    "工具返回 stage=need_approvers 时，向用户索要审批人/抄送人的钉钉 "
+    "userId；只给姓名时先用 dingtalk_search_user_by_name 查 userId。"
+    "工具返回 stage=precheck 时，把 reasons 里的字段和原因告诉用户。"
+    "提交前 App 会弹窗确认，用户取消则不提交。"
+    "11、附件字段：DDAttachment 可以直接把钉钉附件对象放进 form_values，"
+    "例如 {spaceId, fileName, fileSize, fileType, fileId}；"
+    "也可以使用 [\"@attach:会话附件文件名\"] 让 Agent 先把本地文件"
+    "上传到钉钉审批钉盘，再替换成附件对象。"
+    "DDPhotoField 可以使用公网 URL、media_id，"
+    "或使用 [\"@file:会话附件文件名\"] 让 Agent 上传图片换 media_id。"
+    "12、文件与图片填写：用户通过 App 发图片时，模型可以在当轮读取图片内容；"
+    "用户说“按我上传的 PDF 填表”时，先调用 list_conversation_files，"
+    "再调用 read_conversation_file 读取 PDF；"
+    "提取不到文字（扫描件）时请用户直接粘贴内容。"
 )
 
 
@@ -208,6 +228,12 @@ FILE_UPLOAD_MANIFEST_NAME = "manifest.json"
 FILE_UPLOAD_IDLE_TIMEOUT = _env_int(
     "FILE_UPLOAD_IDLE_TIMEOUT",
     120,
+)
+
+# 会话 PDF 读取的最大字符数
+CONVERSATION_FILE_READ_MAX_CHARS = _env_int(
+    "CONVERSATION_FILE_READ_MAX_CHARS",
+    12000,
 )
 
 

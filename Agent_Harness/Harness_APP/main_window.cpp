@@ -24,6 +24,7 @@
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPoint>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScreen>
@@ -644,6 +645,73 @@ MainWindow::MainWindow(QWidget *parent)
 
     composerLayout->addWidget(attachmentBar);
 
+    // 文件附件栏（PDF 等）
+    auto *fileAttachmentBar = new QWidget(composerPanel);
+
+    fileAttachmentBar->setObjectName("fileAttachmentBar");
+    fileAttachmentBar->setAttribute(Qt::WA_StyledBackground, true);
+    fileAttachmentBar->hide();
+
+    auto *fileAttachmentLayout = new QHBoxLayout(fileAttachmentBar);
+
+    fileAttachmentLayout->setContentsMargins(0, 0, 0, 0);
+    fileAttachmentLayout->setSpacing(8);
+
+    composerLayout->addWidget(fileAttachmentBar);
+
+    // 文件上传进度行
+    auto *uploadProgressRow = new QWidget(composerPanel);
+
+    uploadProgressRow->setObjectName("uploadProgressRow");
+    uploadProgressRow->setAttribute(Qt::WA_StyledBackground, true);
+    uploadProgressRow->hide();
+
+    auto *uploadLayout = new QVBoxLayout(uploadProgressRow);
+
+    uploadLayout->setContentsMargins(0, 0, 0, 0);
+    uploadLayout->setSpacing(4);
+
+    auto *uploadTopRow = new QHBoxLayout();
+
+    auto *uploadFileNameLabel = new QLabel(uploadProgressRow);
+
+    uploadFileNameLabel->setObjectName("uploadFileNameLabel");
+    uploadFileNameLabel->setMinimumWidth(0);
+    uploadFileNameLabel->setSizePolicy(
+        QSizePolicy::Ignored,
+        QSizePolicy::Preferred
+    );
+
+    auto *uploadCancelButton = new QPushButton(
+        "取消",
+        uploadProgressRow
+    );
+
+    uploadCancelButton->setObjectName("uploadCancelButton");
+    uploadCancelButton->setFixedHeight(26);
+    uploadCancelButton->setCursor(Qt::PointingHandCursor);
+
+    uploadTopRow->addWidget(uploadFileNameLabel, 1);
+    uploadTopRow->addWidget(uploadCancelButton);
+
+    auto *uploadProgressBar = new QProgressBar(uploadProgressRow);
+
+    uploadProgressBar->setObjectName("uploadProgressBar");
+    uploadProgressBar->setRange(0, 1000);
+    uploadProgressBar->setValue(0);
+    uploadProgressBar->setTextVisible(false);
+    uploadProgressBar->setFixedHeight(10);
+
+    auto *uploadStatusLabel = new QLabel(uploadProgressRow);
+
+    uploadStatusLabel->setObjectName("uploadStatusLabel");
+
+    uploadLayout->addLayout(uploadTopRow);
+    uploadLayout->addWidget(uploadProgressBar);
+    uploadLayout->addWidget(uploadStatusLabel);
+
+    composerLayout->addWidget(uploadProgressRow);
+
     auto *messageInput = new QPlainTextEdit(composerPanel);
 
     m_messageInput = messageInput;
@@ -859,6 +927,13 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_ui.attachButton = attachButton;
     m_ui.attachmentBar = attachmentBar;
+
+    m_ui.fileAttachmentBar = fileAttachmentBar;
+    m_ui.uploadProgressRow = uploadProgressRow;
+    m_ui.uploadFileNameLabel = uploadFileNameLabel;
+    m_ui.uploadProgressBar = uploadProgressBar;
+    m_ui.uploadStatusLabel = uploadStatusLabel;
+    m_ui.uploadCancelButton = uploadCancelButton;
 
     m_ui.newConversationButton = newConversationButton;
     m_ui.refreshHistoryButton = refreshHistoryButton;

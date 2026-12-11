@@ -51,6 +51,7 @@ from config import (
 )
 from conversation_store import ConversationStore
 from email_sender import EmailSender
+from file_receive import FileReceiveError
 from user_session import UserSession
 
 
@@ -441,6 +442,34 @@ class AgentEngine:
 
                     elif request_type == "tool_confirm_result":
                         self._handle_tool_confirm_result(
+                            conn,
+                            request,
+                            session,
+                        )
+
+                    elif request_type == "file_upload_begin":
+                        self._handle_file_receive_begin(
+                            conn,
+                            request,
+                            session,
+                        )
+
+                    elif request_type == "file_upload_chunk":
+                        self._handle_file_receive_chunk(
+                            conn,
+                            request,
+                            session,
+                        )
+
+                    elif request_type == "file_upload_end":
+                        self._handle_file_receive_end(
+                            conn,
+                            request,
+                            session,
+                        )
+
+                    elif request_type == "file_upload_cancel":
+                        self._handle_file_receive_cancel(
                             conn,
                             request,
                             session,
@@ -1388,6 +1417,189 @@ class AgentEngine:
         )
 
     # --------------------------------------------------------
+    # 文件接收（客户端上传）
+    # --------------------------------------------------------
+
+    def _handle_file_receive_begin(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> None:
+        if not self._check_identity(conn, request, session):
+            return
+
+        upload_id = str(
+            request.get("upload_id") or ""
+        ).strip()
+
+        try:
+            payload = session.receive_manager.begin(
+                upload_id=upload_id,
+                file_name=str(
+                    request.get("file_name") or ""
+                ),
+                file_size=request.get("file_size"),
+                mime=str(request.get("mime") or ""),
+                conversation_id=str(
+                    request.get("conversation_id") or ""
+                ),
+            )
+        except FileReceiveError as exc:
+            session.send({
+                "type": "file_upload_error",
+                "upload_id": upload_id,
+                "message": str(exc),
+            })
+            return
+        except Exception:
+            logger.exception(
+                f"user_id={session.user_id} "
+                f"文件接收开始失败 upload_id={upload_id}"
+            )
+            session.receive_manager.abort("接收处理异常")
+            session.send({
+                "type": "file_upload_error",
+                "upload_id": upload_id,
+                "message": "文件上传失败，请稍后重试",
+            })
+            return
+
+        session.send({
+            "type": "file_upload_ready",
+            **payload,
+        })
+
+    def _handle_file_receive_chunk(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> None:
+        if not self._check_identity(conn, request, session):
+            return
+
+        upload_id = str(
+            request.get("upload_id") or ""
+        ).strip()
+
+        try:
+            payload = session.receive_manager.write_chunk(
+                upload_id=upload_id,
+                index=request.get("index"),
+                data_b64=request.get("data"),
+            )
+        except FileReceiveError as exc:
+            session.send({
+                "type": "file_upload_error",
+                "upload_id": upload_id,
+                "message": str(exc),
+            })
+            return
+        except Exception:
+            logger.exception(
+                f"user_id={session.user_id} "
+                f"文件接收分片失败 upload_id={upload_id}"
+            )
+            session.receive_manager.abort("接收处理异常")
+            session.send({
+                "type": "file_upload_error",
+                "upload_id": upload_id,
+                "message": "文件上传失败，请稍后重试",
+            })
+            return
+
+        session.send({
+            "type": "file_upload_progress",
+            **payload,
+        })
+
+    def _handle_file_receive_end(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> None:
+        if not self._check_identity(conn, request, session):
+            return
+
+        upload_id = str(
+            request.get("upload_id") or ""
+        ).strip()
+
+        try:
+            payload = session.receive_manager.finish(
+                upload_id=upload_id,
+                sha256=str(request.get("sha256") or ""),
+            )
+        except FileReceiveError as exc:
+            session.send({
+                "type": "file_upload_error",
+                "upload_id": upload_id,
+                "message": str(exc),
+            })
+            return
+        except Exception:
+            logger.exception(
+                f"user_id={session.user_id} "
+                f"文件接收结束失败 upload_id={upload_id}"
+            )
+            session.receive_manager.abort("接收处理异常")
+            session.send({
+                "type": "file_upload_error",
+                "upload_id": upload_id,
+                "message": "文件保存失败，请稍后重试",
+            })
+            return
+
+        session.send({
+            "type": "file_upload_done",
+            **payload,
+        })
+
+    def _handle_file_receive_cancel(
+        self,
+        conn: socket.socket,
+        request: dict,
+        session: UserSession | None,
+    ) -> None:
+        if not self._check_identity(conn, request, session):
+            return
+
+        upload_id = str(
+            request.get("upload_id") or ""
+        ).strip()
+
+        try:
+            payload = session.receive_manager.cancel(
+                upload_id=upload_id,
+            )
+        except FileReceiveError as exc:
+            session.send({
+                "type": "file_upload_error",
+                "upload_id": upload_id,
+                "message": str(exc),
+            })
+            return
+        except Exception:
+            logger.exception(
+                f"user_id={session.user_id} "
+                f"取消文件接收失败 upload_id={upload_id}"
+            )
+            session.receive_manager.abort("接收处理异常")
+            session.send({
+                "type": "file_upload_error",
+                "upload_id": upload_id,
+                "message": "取消上传失败，请稍后重试",
+            })
+            return
+
+        session.send({
+            "type": "file_upload_cancelled",
+            **payload,
+        })
+
+    # --------------------------------------------------------
     # 历史会话请求
     # --------------------------------------------------------
 
@@ -1702,6 +1914,17 @@ class AgentEngine:
             send({
                 "type": "history_error",
                 "message": "正在生成回答，暂不能删除当前对话",
+            })
+            return
+
+        if (
+            is_active
+            and session is not None
+            and session.receive_manager.has_active_upload
+        ):
+            send({
+                "type": "history_error",
+                "message": "正在上传文件，暂不能删除当前对话",
             })
             return
 

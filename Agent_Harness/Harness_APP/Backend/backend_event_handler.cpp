@@ -203,7 +203,8 @@ void setHistoryControlsEnabled(
     const bool accountReady =
         state.loggedIn &&
         !state.assistantActive &&
-        !state.historyBusy;
+        !state.historyBusy &&
+        !state.uploadBusy;
 
     // 新建（服务端）和手动保存仍需要模型会话。
     const bool sessionReady = accountReady && state.connected;
@@ -234,7 +235,8 @@ void setAccountControlsEnabled(
     const bool enabled =
         state.loggedIn &&
         !state.assistantActive &&
-        !state.accountBusy;
+        !state.accountBusy &&
+        !state.uploadBusy;
 
     if (ui.profileButton) {
         ui.profileButton->setEnabled(enabled);
@@ -277,6 +279,7 @@ void setBackendUiDisconnected(
     state.skKey.clear();
     state.model.clear();
     state.historyBusy = false;
+    state.uploadBusy = false;
 
     if (!keepHistory) {
         state.currentConversationId.clear();

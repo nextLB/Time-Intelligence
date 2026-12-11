@@ -174,6 +174,44 @@ HISTORY_ROOT_DIR = Path(r"D:\Agent\Datasets\User_History_Sessions")
 
 
 # ============================================================
+# 文件上传配置（PDF 等附件：只接收落盘，不送模型）
+# ============================================================
+
+# 是否启用文件上传
+FILE_UPLOAD_ENABLED = os.getenv(
+    "FILE_UPLOAD_ENABLED",
+    "true",
+).strip().lower() in ("1", "true", "yes", "on")
+
+# 单个文件最大字节数；默认 100MB。
+# 客户端不做大小预检，最终以此值为准，改这里即可。
+FILE_UPLOAD_MAX_BYTES = _env_int(
+    "FILE_UPLOAD_MAX_BYTES",
+    100 * 1024 * 1024,
+)
+
+# 单次上传分片大小（Base64 编码前的原始字节数）
+FILE_UPLOAD_CHUNK_BYTES = _env_int(
+    "FILE_UPLOAD_CHUNK_BYTES",
+    256 * 1024,
+)
+
+# 允许的扩展名（小写、带点）；第一版只开放 PDF
+FILE_UPLOAD_ALLOWED_EXTS = (".pdf",)
+
+# 正式附件目录后缀 / 临时目录名 / 清单文件名
+FILE_UPLOAD_FILES_SUFFIX = ".files"
+FILE_UPLOAD_TMP_DIR_NAME = ".upload_tmp"
+FILE_UPLOAD_MANIFEST_NAME = "manifest.json"
+
+# 上传空闲超时（秒）：超过该时间没有新分片则清理
+FILE_UPLOAD_IDLE_TIMEOUT = _env_int(
+    "FILE_UPLOAD_IDLE_TIMEOUT",
+    120,
+)
+
+
+# ============================================================
 # 账号 / 邮件验证码配置
 # ============================================================
 

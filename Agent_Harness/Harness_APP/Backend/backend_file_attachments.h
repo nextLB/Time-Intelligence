@@ -1,0 +1,67 @@
+#ifndef BACKEND_FILE_ATTACHMENTS_H
+#define BACKEND_FILE_ATTACHMENTS_H
+
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QtGlobal>
+
+#include <functional>
+
+class QWidget;
+
+
+// 一个待上传的本地文件（第一版只支持 PDF，一次最多一个）。
+struct PendingFile
+{
+    QString path;      // 本地绝对路径
+    QString name;      // 文件名（含扩展名）
+    QString mime;      // application/pdf
+    qint64 size = 0;   // 字节数
+};
+
+
+class BackendFileAttachments : public QObject
+{
+    Q_OBJECT
+
+public:
+    using NoticeCallback = std::function<void(const QString &message)>;
+
+    explicit BackendFileAttachments(
+        QObject *parent = nullptr,
+        NoticeCallback notice = nullptr
+    );
+
+    // 绑定文件附件栏容器；绑定后立即渲染一次。
+    void setContainer(QWidget *attachmentBar);
+
+    // 添加本地文件；只接受 .pdf，一次最多一个。
+    void addFile(const QString &path);
+
+    // 清空全部文件并刷新界面。
+    void clear();
+
+    bool isEmpty() const;
+    int count() const;
+
+    // 当前待上传文件；没有时返回默认构造的 PendingFile。
+    PendingFile first() const;
+
+    // 上传期间锁定删除按钮，避免用户中途移除。
+    void setLocked(bool locked);
+
+    // 字节数 -> 可读大小。
+    static QString formatSize(qint64 bytes);
+
+private:
+    void render();
+    void notify(const QString &message);
+
+    QWidget *m_attachmentBar = nullptr;
+    QList<PendingFile> m_files;
+    NoticeCallback m_notice;
+    bool m_locked = false;
+};
+
+#endif // BACKEND_FILE_ATTACHMENTS_H

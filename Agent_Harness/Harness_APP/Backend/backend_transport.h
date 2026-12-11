@@ -198,4 +198,39 @@ QJsonObject makeToolConfirmResultRequest(
     bool confirmed
 );
 
+// file_upload_begin：开始上传一个文件（当前只支持 PDF）。
+QJsonObject makeFileUploadBeginRequest(
+    int userId,
+    const QString &skKey,
+    const QString &uploadId,
+    const QString &conversationId,
+    const QString &fileName,
+    qint64 fileSize,
+    const QString &mime
+);
+
+// file_upload_chunk：上传一个 Base64 分片。
+QJsonObject makeFileUploadChunkRequest(
+    int userId,
+    const QString &skKey,
+    const QString &uploadId,
+    int index,
+    const QByteArray &dataBase64
+);
+
+// file_upload_end：结束上传，附带 SHA-256。
+QJsonObject makeFileUploadEndRequest(
+    int userId,
+    const QString &skKey,
+    const QString &uploadId,
+    const QString &sha256
+);
+
+// file_upload_cancel：取消上传。
+QJsonObject makeFileUploadCancelRequest(
+    int userId,
+    const QString &skKey,
+    const QString &uploadId
+);
+
 #endif // BACKEND_TRANSPORT_H

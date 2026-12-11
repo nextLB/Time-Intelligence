@@ -814,6 +814,95 @@ static QString buildStyleSheet(const ThemeColors &c)
             color: {{error}};
         }
 
+        /* ---------- 文件附件 ---------- */
+
+        QWidget#fileAttachmentBar {
+            background-color: transparent;
+        }
+
+        QWidget#fileChip {
+            background-color: {{surfaceAlt}};
+            border: 1px solid {{border}};
+            border-radius: 8px;
+        }
+
+        QLabel#fileChipIcon {
+            color: {{textOnAccent}};
+            background-color: {{accent}};
+            border-radius: 6px;
+            font-size: 10px;
+            font-weight: 700;
+        }
+
+        QLabel#fileChipName {
+            color: {{textSoft}};
+            background-color: transparent;
+            font-size: 12px;
+        }
+
+        QLabel#fileChipSize {
+            color: {{textMuted}};
+            background-color: transparent;
+            font-size: 10px;
+        }
+
+        QPushButton#fileChipRemove {
+            color: {{textMuted}};
+            background-color: transparent;
+            border: none;
+            font-size: 14px;
+        }
+
+        QPushButton#fileChipRemove:hover {
+            color: {{error}};
+        }
+
+        /* ---------- 文件上传进度 ---------- */
+
+        QWidget#uploadProgressRow {
+            background-color: transparent;
+        }
+
+        QLabel#uploadFileNameLabel {
+            color: {{textSoft}};
+            background-color: transparent;
+            font-size: 12px;
+        }
+
+        QLabel#uploadStatusLabel {
+            color: {{textMuted}};
+            background-color: transparent;
+            font-size: 11px;
+        }
+
+        QProgressBar#uploadProgressBar {
+            background-color: {{surfaceAlt}};
+            border: 1px solid {{border}};
+            border-radius: 5px;
+        }
+
+        QProgressBar#uploadProgressBar::chunk {
+            background-color: {{accent}};
+            border-radius: 4px;
+        }
+
+        QPushButton#uploadCancelButton {
+            color: {{textSoft}};
+            background-color: {{surfaceAlt}};
+            border: 1px solid {{border}};
+            border-radius: 6px;
+            padding: 2px 8px;
+            font-size: 11px;
+        }
+
+        QPushButton#uploadCancelButton:hover {
+            background-color: {{borderSoft}};
+        }
+
+        QPushButton#uploadCancelButton:disabled {
+            color: {{textMuted}};
+        }
+
         /* ---------- 滚动条 ---------- */
 
         QScrollBar:vertical {

@@ -72,6 +72,9 @@ struct BackendState
     QString currentConversationTitle;   // 当前会话标题
     bool historyBusy = false;           // 是否正在执行历史请求
 
+    // ---------------- 文件上传 ----------------
+    bool uploadBusy = false;            // 是否正在上传文件
+
     // ---------------- UI 展示记录 ----------------
     // 仅客户端使用：保存已渲染的 user/assistant 记录，
     // 主题切换时据此完整重绘聊天区。

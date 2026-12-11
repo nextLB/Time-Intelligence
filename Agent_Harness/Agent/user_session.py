@@ -38,6 +38,7 @@ from config import (
 
 from account_store import make_history_key
 from conversation_store import ConversationStore
+from file_receive import FileReceiveManager
 from RAG import ChromaRAG
 from tool_runtime import (
     current_session,
@@ -169,6 +170,9 @@ class UserSession:
         self.infer_lock = threading.Lock()
 
         self._start_new_conversation()
+
+        # 文件接收：只负责落盘，不参与模型推理
+        self.receive_manager = FileReceiveManager(self)
 
     def is_alive(self) -> bool:
         return self.alive
@@ -607,6 +611,9 @@ class UserSession:
 
     def new_conversation(self) -> dict:
         """保存当前会话后，切换到新的空会话。"""
+        if self.receive_manager.has_active_upload:
+            raise RuntimeError("正在上传文件，暂不能新建对话")
+
         if not self.save_current_conversation(strict=True):
             raise RuntimeError("当前会话保存失败，无法新建对话")
 
@@ -626,6 +633,9 @@ class UserSession:
         用于“删除当前正在使用的对话”场景：旧会话文件将被删除，
         内存上下文也必须清空，避免后续回答把旧文件重新写回来。
         """
+        if self.receive_manager.has_active_upload:
+            raise RuntimeError("正在上传文件，暂不能切换对话")
+
         self._start_new_conversation()
 
         return {
@@ -638,6 +648,9 @@ class UserSession:
 
     def load_conversation(self, conversation_id: str) -> dict:
         """读取目标会话，保存当前会话后切换过去。"""
+        if self.receive_manager.has_active_upload:
+            raise RuntimeError("正在上传文件，暂不能切换对话")
+
         if self.history_store is None:
             raise RuntimeError("历史会话功能未启用")
 
@@ -1566,5 +1579,6 @@ class UserSession:
 
     def close(self) -> None:
         self._cancel_pending_confirmations("会话关闭")
+        self.receive_manager.abort("会话关闭")
         self.alive = False
         self.messages.clear()

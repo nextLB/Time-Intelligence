@@ -105,6 +105,10 @@ qt_add_executable(main
     Backend/backend_tools.cpp
     Backend/backend_tools.h
 
+    # 文件附件（PDF 上传）
+    Backend/backend_file_attachments.cpp
+    Backend/backend_file_attachments.h
+
     # JSONL 解析（Backend 传输层使用）
     jsonl_parser.cpp
     jsonl_parser.h

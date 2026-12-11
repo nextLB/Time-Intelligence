@@ -6,25 +6,30 @@
 //
 // 客户端“控制层”。
 //
-// 包含两类对象：
+// 包含三类对象：
 //   1. BackendImageAttachments：图片附件收集、编码、缩略图渲染；
-//   2. BackendController：动作编排、状态持有、传输层回调、工具桥接。
+//   2. BackendFileAttachments：PDF 附件选择与展示；
+//   3. BackendController：动作编排、状态持有、传输层回调、工具桥接。
 //
 // 通信细节在 backend_transport，事件/状态在 backend_event_handler，
 // 渲染在 backend_renderer。本模块只负责“什么时候做什么”。
 // ============================================================
 
 #include <QByteArray>
+#include <QCryptographicHash>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
 #include <QPixmap>
 #include <QString>
+#include <QTimer>
 
 #include <functional>
 
 #include "backend_event_handler.h"
+#include "backend_file_attachments.h"
 #include "backend_tools.h"
 #include "backend_transport.h"
 #include "local_tools.h"
@@ -33,8 +38,10 @@
 
 class QEvent;
 class QImage;
+class QLabel;
 class QListWidgetItem;
 class QMimeData;
+class QProgressBar;
 class QWidget;
 
 
@@ -126,6 +133,20 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    // 当前文件上传状态（同一时间最多一个）。
+    struct ActiveUpload
+    {
+        QString uploadId;
+        PendingFile file;
+        QFile fileHandle;
+        QCryptographicHash hash{QCryptographicHash::Sha256};
+        qint64 chunkSize = 0;
+        qint64 received = 0;
+        int nextIndex = 0;
+        bool finishing = false;
+        bool valid = false;
+    };
+
     // ---------------- 模型会话动作 ----------------
     void onConnectClicked();
     void onSendClicked();
@@ -173,6 +194,25 @@ private:
 
     // ---------------- 图片附件 ----------------
     void onPickImages();
+
+    // ---------------- 文件上传 ----------------
+    void onPickPdf();
+    void collectDroppedFiles(const QMimeData *mime);
+
+    void beginFileUpload(const PendingFile &file);
+    void sendNextUploadChunk();
+    void finishFileUpload();
+    void cancelFileUpload();
+    void abortFileUpload(
+        const QString &reason,
+        bool notifyServer,
+        bool userCancelled = false
+    );
+    void handleFileUploadEvent(const QJsonObject &event);
+    void resetUploadState();
+    void setUploadBusy(bool busy);
+    void updateUploadProgress(qint64 received, qint64 total);
+    qint64 uploadTotalChunks() const;
 
     // ---------------- sk-key 文件加载 ----------------
     void onLoadKeyClicked();
@@ -235,6 +275,10 @@ private:
     BackendUiRefs m_ui;                     // 全部控件引用
     BackendState m_state;                   // 客户端运行状态
     BackendImageAttachments m_images;       // 图片附件管理
+    BackendFileAttachments m_files;         // 文件附件管理
+    ActiveUpload m_upload;                  // 当前文件上传状态
+    QTimer m_uploadTimeoutTimer;            // 上传超时定时器
+    QString m_pendingChatText;              // 文件上传完成后待发送的文字
 
     // 登录 / 注册请求发出前暂存的凭据。
     // 只有服务端确认成功后，才写入本地账号簿。

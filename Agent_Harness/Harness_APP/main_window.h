@@ -15,6 +15,7 @@ class QLineEdit;
 class QListWidget;
 class QMenu;
 class QPlainTextEdit;
+class QProgressBar;
 class QPushButton;
 class QResizeEvent;
 class QStackedWidget;
@@ -48,6 +49,14 @@ struct BackendUiRefs {
     // 多模态图片附件
     QPushButton *attachButton = nullptr;
     QWidget *attachmentBar = nullptr;
+
+    // 文件附件与上传进度
+    QWidget *fileAttachmentBar = nullptr;
+    QWidget *uploadProgressRow = nullptr;
+    QLabel *uploadFileNameLabel = nullptr;
+    QProgressBar *uploadProgressBar = nullptr;
+    QLabel *uploadStatusLabel = nullptr;
+    QPushButton *uploadCancelButton = nullptr;
 
     // 左侧历史会话栏
     QPushButton *newConversationButton = nullptr;

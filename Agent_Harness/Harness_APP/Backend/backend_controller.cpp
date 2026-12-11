@@ -22,6 +22,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QInputMethodEvent>
@@ -40,12 +41,14 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QStringList>
 #include <QTextEdit>
 #include <QUrl>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -293,7 +296,9 @@ void BackendImageAttachments::addFromMime(const QMimeData *mime)
         return;
     }
 
-    // 剪贴板/拖拽中的图片数据
+    // 只处理剪贴板/拖拽中的图片数据。
+    // 本地文件 URL 由 BackendController::collectDroppedFiles
+    // 按扩展名分流，避免 PDF 被当作图片读取。
     if (mime->hasImage()) {
         const QImage image = qvariant_cast<QImage>(
             mime->imageData()
@@ -301,15 +306,6 @@ void BackendImageAttachments::addFromMime(const QMimeData *mime)
 
         if (!image.isNull()) {
             addImage(image, "clipboard.png");
-        }
-    }
-
-    // 拖拽进来的本地文件
-    if (mime->hasUrls()) {
-        for (const QUrl &url : mime->urls()) {
-            if (url.isLocalFile()) {
-                addFile(url.toLocalFile());
-            }
         }
     }
 }
@@ -463,6 +459,17 @@ BackendController::BackendController(
               );
           }
       ),
+      m_files(
+          this,
+          [this](const QString &message) {
+              appendChatNotice(
+                  m_ui,
+                  m_state,
+                  message,
+                  themeColors(currentTheme()).error
+              );
+          }
+      ),
       m_localTools(this)
 {
     m_transport.setEndpoint(host, port);
@@ -519,6 +526,21 @@ BackendController::BackendController(
             onLocalToolFinished(callId, result);
         }
     );
+
+    // 文件上传：等服务端确认/分片/保存的超时保护。
+    m_uploadTimeoutTimer.setSingleShot(true);
+
+    QObject::connect(
+        &m_uploadTimeoutTimer,
+        &QTimer::timeout,
+        this,
+        [this]() {
+            abortFileUpload(
+                "等待服务器响应超时",
+                true
+            );
+        }
+    );
 }
 
 
@@ -528,6 +550,7 @@ void BackendController::bindUi(const BackendUiRefs &refs)
 
     // 附件管理器绑定附件栏容器。
     m_images.setContainer(refs.attachmentBar);
+    m_files.setContainer(refs.fileAttachmentBar);
 
     QObject::connect(
         refs.connectButton,
@@ -737,19 +760,37 @@ void BackendController::bindUi(const BackendUiRefs &refs)
         );
     }
 
-    // “+”按钮挂一个只有“传图”的菜单。
+    // “+”按钮挂“传图 / PDF 文件”菜单。
     if (refs.attachButton) {
         auto *menu = new QMenu(refs.attachButton);
-        auto *pickAction = menu->addAction("传图");
+
+        auto *imageAction = menu->addAction("传图");
+        auto *pdfAction = menu->addAction("PDF 文件");
 
         QObject::connect(
-            pickAction,
+            imageAction,
             &QAction::triggered,
             this,
             [this]() { onPickImages(); }
         );
 
+        QObject::connect(
+            pdfAction,
+            &QAction::triggered,
+            this,
+            [this]() { onPickPdf(); }
+        );
+
         refs.attachButton->setMenu(menu);
+    }
+
+    if (refs.uploadCancelButton) {
+        QObject::connect(
+            refs.uploadCancelButton,
+            &QPushButton::clicked,
+            this,
+            [this]() { cancelFileUpload(); }
+        );
     }
 
     // 输入框与对话区都允许拖入图片。
@@ -879,7 +920,7 @@ bool BackendController::eventFilter(
         const QMimeData *mime = dropEvent->mimeData();
 
         if (mime && (mime->hasImage() || mime->hasUrls())) {
-            m_images.addFromMime(mime);
+            collectDroppedFiles(mime);
             dropEvent->acceptProposedAction();
             return true;
         }
@@ -901,7 +942,7 @@ bool BackendController::eventFilter(
         const QMimeData *mime = QApplication::clipboard()->mimeData();
 
         if (mime && (mime->hasImage() || mime->hasUrls())) {
-            m_images.addFromMime(mime);
+            collectDroppedFiles(mime);
             return true;
         }
 
@@ -944,6 +985,84 @@ void BackendController::onPickImages()
 
     for (const QString &path : files) {
         m_images.addFile(path);
+    }
+}
+
+
+void BackendController::onPickPdf()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        m_ui.messageInput,
+        "选择 PDF 文件",
+        QString(),
+        "PDF 文件 (*.pdf)"
+    );
+
+    if (!path.isEmpty()) {
+        m_files.addFile(path);
+    }
+}
+
+
+void BackendController::collectDroppedFiles(const QMimeData *mime)
+{
+    if (!mime) {
+        return;
+    }
+
+    if (m_state.uploadBusy) {
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "正在上传文件，请稍后再添加附件",
+            themeColors(currentTheme()).textMuted
+        );
+        return;
+    }
+
+    if (mime->hasImage()) {
+        m_images.addFromMime(mime);
+    }
+
+    if (!mime->hasUrls()) {
+        return;
+    }
+
+    static const QStringList imageSuffixes = {
+        "png", "jpg", "jpeg", "webp", "bmp", "gif",
+    };
+
+    for (const QUrl &url : mime->urls()) {
+        if (!url.isLocalFile()) {
+            continue;
+        }
+
+        const QFileInfo info(url.toLocalFile());
+
+        if (!info.exists() || !info.isFile()) {
+            appendChatNotice(
+                m_ui,
+                m_state,
+                "仅支持拖入文件，暂不支持文件夹",
+                themeColors(currentTheme()).error
+            );
+            continue;
+        }
+
+        const QString suffix = info.suffix().toLower();
+
+        if (suffix == "pdf") {
+            m_files.addFile(info.absoluteFilePath());
+        } else if (imageSuffixes.contains(suffix)) {
+            m_images.addFile(info.absoluteFilePath());
+        } else {
+            appendChatNotice(
+                m_ui,
+                m_state,
+                "暂不支持该文件类型：" + info.fileName(),
+                themeColors(currentTheme()).error
+            );
+        }
     }
 }
 
@@ -1249,7 +1368,8 @@ void BackendController::onProfileClicked()
 {
     if (!m_state.loggedIn ||
         m_state.assistantActive ||
-        m_state.accountBusy) {
+        m_state.accountBusy ||
+        m_state.uploadBusy) {
 
         return;
     }
@@ -1271,7 +1391,8 @@ void BackendController::onLogoutClicked()
 {
     if (!m_state.loggedIn ||
         m_state.assistantActive ||
-        m_state.accountBusy) {
+        m_state.accountBusy ||
+        m_state.uploadBusy) {
 
         return;
     }
@@ -1300,6 +1421,7 @@ void BackendController::onLogoutClicked()
     }
 
     m_images.clear();
+    m_files.clear();
 
     m_state.accountBusy = true;
     setAccountControlsEnabled(m_ui, m_state);
@@ -1386,16 +1508,20 @@ void BackendController::onCloseProfileClicked()
 
 void BackendController::onSendClicked()
 {
-    // 回答流式生成中或历史会话加载中，忽略本次发送
-    if (m_state.assistantActive || m_state.historyBusy) {
+    // 回答流式生成中、历史会话加载中或文件上传中，忽略本次发送
+    if (m_state.assistantActive ||
+        m_state.historyBusy ||
+        m_state.uploadBusy) {
+
         return;
     }
 
     const QString message =
         m_ui.messageInput->toPlainText().trimmed();
     const bool hasImages = !m_images.isEmpty();
+    const bool hasFile = !m_files.isEmpty();
 
-    if (message.isEmpty() && !hasImages) {
+    if (message.isEmpty() && !hasImages && !hasFile) {
         m_ui.messageInput->setFocus();
         return;
     }
@@ -1410,6 +1536,24 @@ void BackendController::onSendClicked()
             themeColors(currentTheme()).textMuted
         );
 
+        return;
+    }
+
+    // 文件上传与图片分开：同一轮不允许图片 + 文件混发。
+    if (hasFile) {
+        if (hasImages) {
+            appendChatNotice(
+                m_ui,
+                m_state,
+                "图片和文件请分开发送",
+                themeColors(currentTheme()).error
+            );
+            return;
+        }
+
+        // 文字 + 文件：先上传文件，成功后自动发送文字。
+        m_pendingChatText = message;
+        beginFileUpload(m_files.first());
         return;
     }
 
@@ -1475,7 +1619,7 @@ void BackendController::onSendClicked()
 
 void BackendController::onDisconnectClicked()
 {
-    if (!m_state.connected) {
+    if (!m_state.connected || m_state.uploadBusy) {
         return;
     }
 
@@ -1498,7 +1642,8 @@ bool BackendController::canStartHistoryRequest() const
     return m_state.loggedIn &&
            m_transport.isConnected() &&
            !m_state.assistantActive &&
-           !m_state.historyBusy;
+           !m_state.historyBusy &&
+           !m_state.uploadBusy;
 }
 
 
@@ -1916,6 +2061,16 @@ void BackendController::onJsonLineReceived(
         return;
     }
 
+    if (eventType == "file_upload_ready" ||
+        eventType == "file_upload_progress" ||
+        eventType == "file_upload_done" ||
+        eventType == "file_upload_error" ||
+        eventType == "file_upload_cancelled") {
+
+        handleFileUploadEvent(event);
+        return;
+    }
+
     if (eventType == "engine_status") {
         onEngineStatus(event);
         return;
@@ -1992,6 +2147,7 @@ void BackendController::onJsonLineReceived(
     } else if (eventType == "connect_failed" ||
                eventType == "disconnected") {
 
+        abortFileUpload("连接已断开", false);
         m_connectConversationId.clear();
 
     } else if (eventType == "history_list_result") {
@@ -2002,8 +2158,13 @@ void BackendController::onJsonLineReceived(
         m_pendingExport = PendingExport();
         m_autoLoadLatestHistory = false;
 
+    } else if (eventType == "error") {
+        // 文件上传期间收到通用错误时，避免界面一直停在“上传中”。
+        abortFileUpload("服务器返回错误", false);
+
     } else if (eventType == "logged_out") {
         // 退出登录后保留账号记录，并回填上次使用的账号。
+        abortFileUpload("连接已断开", false);
         m_pendingExport = PendingExport();
         m_autoLoadLatestHistory = false;
         m_connectConversationId.clear();
@@ -2018,6 +2179,8 @@ void BackendController::onJsonLineReceived(
 
 void BackendController::onTransportDisconnected()
 {
+    abortFileUpload("连接已断开", false);
+
     m_pendingAuthRequest = QJsonObject();
     m_pendingCredential = PendingCredential();
     m_pendingNewPassword.clear();
@@ -2028,6 +2191,7 @@ void BackendController::onTransportDisconnected()
     m_state.authBusy = false;
 
     m_images.clear();
+    m_files.clear();
 
     // errorOccurred 通常先于 disconnected 到达，
     // 这里避免重复弹“连接断开”提示。
@@ -2061,6 +2225,8 @@ void BackendController::onTransportDisconnected()
 
 void BackendController::onTransportError(const QString &message)
 {
+    abortFileUpload("连接已断开", false);
+
     m_pendingAuthRequest = QJsonObject();
     m_pendingCredential = PendingCredential();
     m_pendingNewPassword.clear();
@@ -2072,6 +2238,7 @@ void BackendController::onTransportError(const QString &message)
     m_socketFailureNotified = true;
 
     m_images.clear();
+    m_files.clear();
 
     setBackendUiUnauthenticated(m_ui, m_state);
 
@@ -2121,12 +2288,14 @@ void BackendController::applyAppTheme(AppTheme theme)
     // 流式输出或工具执行中不重绘，避免破坏当前渲染块位置。
     if (m_state.assistantActive ||
         m_state.historyBusy ||
+        m_state.uploadBusy ||
         !m_state.activeToolCallId.isEmpty()) {
 
         appendChatNotice(
             m_ui,
             m_state,
-            "正在生成或执行工具，请结束后再切换主题",
+            "正在生成、执行工具或传输文件，"
+            "请结束后再切换主题",
             themeColors(currentTheme()).textMuted
         );
         return;
@@ -2826,4 +2995,566 @@ void BackendController::syncSavedAccountAfterPasswordChange()
     m_hasPendingNewPassword = false;
 
     refreshSavedAccounts();
+}
+
+
+// ============================================================
+//  十五、文件上传
+//
+//  文件只做“客户端 -> 引擎”的接收落盘，不进入 chat /
+//  multimodal_hybrid，也不会送给模型。
+// ============================================================
+
+
+qint64 BackendController::uploadTotalChunks() const
+{
+    if (m_upload.file.size <= 0 ||
+        m_upload.chunkSize <= 0) {
+        return 0;
+    }
+
+    return (m_upload.file.size + m_upload.chunkSize - 1)
+        / m_upload.chunkSize;
+}
+
+
+void BackendController::beginFileUpload(const PendingFile &file)
+{
+    if (m_state.uploadBusy ||
+        m_state.assistantActive ||
+        !m_state.connected) {
+        return;
+    }
+
+    QFile probe(file.path);
+
+    if (!probe.open(QIODevice::ReadOnly)) {
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "无法打开文件：" + probe.errorString(),
+            themeColors(currentTheme()).error
+        );
+        m_pendingChatText.clear();
+        return;
+    }
+
+    const qint64 actualSize = probe.size();
+    probe.close();
+
+    if (actualSize <= 0) {
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "文件为空，无法上传",
+            themeColors(currentTheme()).error
+        );
+        m_pendingChatText.clear();
+        return;
+    }
+
+    resetUploadState();
+
+    m_upload.uploadId =
+        QStringLiteral("up_")
+        + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_upload.file = file;
+    m_upload.file.size = actualSize;
+    m_upload.fileHandle.setFileName(file.path);
+
+    if (!m_upload.fileHandle.open(QIODevice::ReadOnly)) {
+        const QString error = m_upload.fileHandle.errorString();
+
+        resetUploadState();
+        m_pendingChatText.clear();
+
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "无法打开文件：" + error,
+            themeColors(currentTheme()).error
+        );
+        return;
+    }
+
+    m_upload.valid = true;
+    m_upload.chunkSize = 0;
+    m_upload.received = 0;
+    m_upload.nextIndex = 0;
+    m_upload.finishing = false;
+    m_upload.hash.reset();
+
+    m_files.setLocked(true);
+    setUploadBusy(true);
+
+    if (m_ui.uploadProgressRow) {
+        m_ui.uploadProgressRow->show();
+    }
+
+    if (m_ui.uploadFileNameLabel) {
+        m_ui.uploadFileNameLabel->setToolTip(file.name);
+        m_ui.uploadFileNameLabel->setText(
+            m_ui.uploadFileNameLabel->fontMetrics().elidedText(
+                file.name,
+                Qt::ElideMiddle,
+                420
+            )
+        );
+    }
+
+    if (m_ui.uploadProgressBar) {
+        m_ui.uploadProgressBar->setRange(0, 0);
+        m_ui.uploadProgressBar->setValue(0);
+    }
+
+    if (m_ui.uploadStatusLabel) {
+        m_ui.uploadStatusLabel->setText("正在准备上传…");
+    }
+
+    if (m_ui.uploadCancelButton) {
+        m_ui.uploadCancelButton->setEnabled(true);
+    }
+
+    m_uploadTimeoutTimer.start(30000);
+
+    sendRequest(
+        makeFileUploadBeginRequest(
+            m_state.userId,
+            m_state.skKey,
+            m_upload.uploadId,
+            m_state.currentConversationId,
+            file.name,
+            actualSize,
+            file.mime
+        )
+    );
+
+    appendChatNotice(
+        m_ui,
+        m_state,
+        QString("开始上传文件：%1（%2）")
+            .arg(file.name)
+            .arg(BackendFileAttachments::formatSize(actualSize)),
+        themeColors(currentTheme()).textMuted
+    );
+}
+
+
+void BackendController::sendNextUploadChunk()
+{
+    if (!m_upload.valid || !m_upload.fileHandle.isOpen()) {
+        return;
+    }
+
+    const qint64 totalChunks = uploadTotalChunks();
+
+    if (totalChunks <= 0) {
+        abortFileUpload("文件大小无效", true);
+        return;
+    }
+
+    if (m_upload.nextIndex >= totalChunks) {
+        finishFileUpload();
+        return;
+    }
+
+    QByteArray chunk;
+    const qint64 want = m_upload.chunkSize;
+
+    while (chunk.size() < want) {
+        const QByteArray part = m_upload.fileHandle.read(
+            want - chunk.size()
+        );
+
+        if (part.isEmpty()) {
+            break;
+        }
+
+        chunk += part;
+    }
+
+    if (chunk.isEmpty()) {
+        abortFileUpload("读取本地文件失败", true);
+        return;
+    }
+
+    m_upload.hash.addData(chunk);
+
+    sendRequest(
+        makeFileUploadChunkRequest(
+            m_state.userId,
+            m_state.skKey,
+            m_upload.uploadId,
+            m_upload.nextIndex,
+            chunk.toBase64()
+        )
+    );
+
+    ++m_upload.nextIndex;
+
+    m_uploadTimeoutTimer.start(30000);
+}
+
+
+void BackendController::finishFileUpload()
+{
+    if (!m_upload.valid || m_upload.finishing) {
+        return;
+    }
+
+    m_upload.finishing = true;
+
+    if (m_upload.fileHandle.isOpen()) {
+        m_upload.fileHandle.close();
+    }
+
+    const QString sha256 =
+        QString::fromLatin1(m_upload.hash.result().toHex());
+
+    if (m_ui.uploadProgressBar) {
+        m_ui.uploadProgressBar->setValue(1000);
+    }
+
+    if (m_ui.uploadStatusLabel) {
+        m_ui.uploadStatusLabel->setText("正在校验并保存…");
+    }
+
+    if (m_ui.uploadCancelButton) {
+        m_ui.uploadCancelButton->setEnabled(false);
+    }
+
+    m_uploadTimeoutTimer.start(60000);
+
+    sendRequest(
+        makeFileUploadEndRequest(
+            m_state.userId,
+            m_state.skKey,
+            m_upload.uploadId,
+            sha256
+        )
+    );
+}
+
+
+void BackendController::handleFileUploadEvent(const QJsonObject &event)
+{
+    const QString type = event.value("type").toString();
+    const QString uploadId =
+        event.value("upload_id").toString();
+
+    if (!m_upload.valid) {
+        return;
+    }
+
+    if (!uploadId.isEmpty() &&
+        uploadId != m_upload.uploadId) {
+        return;
+    }
+
+    if (type == "file_upload_ready") {
+        m_uploadTimeoutTimer.stop();
+
+        const double chunk =
+            event.value("chunk_size").toDouble(0);
+
+        m_upload.chunkSize = chunk > 0
+            ? static_cast<qint64>(chunk)
+            : 0;
+
+        if (m_upload.chunkSize <= 0) {
+            abortFileUpload("服务器返回的分片大小无效", true);
+            return;
+        }
+
+        if (m_ui.uploadProgressBar) {
+            m_ui.uploadProgressBar->setRange(0, 1000);
+            m_ui.uploadProgressBar->setValue(0);
+        }
+
+        if (m_ui.uploadStatusLabel) {
+            m_ui.uploadStatusLabel->setText("正在上传 0%");
+        }
+
+        sendNextUploadChunk();
+        return;
+    }
+
+    if (type == "file_upload_progress") {
+        m_uploadTimeoutTimer.stop();
+
+        const qint64 received = static_cast<qint64>(
+            event.value("received").toDouble(0)
+        );
+        const qint64 total = static_cast<qint64>(
+            event.value("total").toDouble(
+                static_cast<double>(m_upload.file.size)
+            )
+        );
+
+        m_upload.received = received;
+        updateUploadProgress(received, total);
+
+        if (m_upload.nextIndex < uploadTotalChunks()) {
+            sendNextUploadChunk();
+        } else {
+            finishFileUpload();
+        }
+        return;
+    }
+
+    if (type == "file_upload_done") {
+        m_uploadTimeoutTimer.stop();
+
+        const QString storedName =
+            event.value("stored_name").toString();
+        const qint64 size = static_cast<qint64>(
+            event.value("size").toDouble(0)
+        );
+
+        const QString displayName = storedName.isEmpty()
+            ? m_upload.file.name
+            : storedName;
+        const qint64 displaySize = size > 0
+            ? size
+            : m_upload.file.size;
+
+        if (m_upload.fileHandle.isOpen()) {
+            m_upload.fileHandle.close();
+        }
+
+        const QString pendingText = m_pendingChatText;
+
+        m_pendingChatText.clear();
+
+        resetUploadState();
+        m_files.setLocked(false);
+        m_files.clear();
+        setUploadBusy(false);
+
+        appendChatNotice(
+            m_ui,
+            m_state,
+            QString("文件已上传：%1（%2）")
+                .arg(displayName)
+                .arg(BackendFileAttachments::formatSize(
+                    displaySize
+                )),
+            themeColors(currentTheme()).accentHover
+        );
+
+        if (!pendingText.isEmpty()) {
+            // 输入框里的文字在上传期间保持不动，这里直接走原有发送逻辑。
+            onSendClicked();
+        }
+        return;
+    }
+
+    if (type == "file_upload_error") {
+        const QString message =
+            event.value("message").toString();
+
+        abortFileUpload(
+            message.isEmpty()
+                ? "服务器返回错误"
+                : message,
+            false
+        );
+        return;
+    }
+
+    if (type == "file_upload_cancelled") {
+        m_uploadTimeoutTimer.stop();
+
+        if (m_upload.fileHandle.isOpen()) {
+            m_upload.fileHandle.close();
+        }
+
+        resetUploadState();
+        m_files.setLocked(false);
+        setUploadBusy(false);
+
+        appendChatNotice(
+            m_ui,
+            m_state,
+            "文件上传已取消",
+            themeColors(currentTheme()).textMuted
+        );
+        return;
+    }
+}
+
+
+void BackendController::updateUploadProgress(
+    qint64 received,
+    qint64 total
+)
+{
+    if (total <= 0) {
+        total = m_upload.file.size;
+    }
+
+    const int value = total > 0
+        ? static_cast<int>(received * 1000 / total)
+        : 0;
+
+    if (m_ui.uploadProgressBar) {
+        m_ui.uploadProgressBar->setRange(0, 1000);
+        m_ui.uploadProgressBar->setValue(
+            qBound(0, value, 1000)
+        );
+    }
+
+    if (m_ui.uploadStatusLabel) {
+        const double percent = total > 0
+            ? 100.0 * received / total
+            : 0.0;
+
+        m_ui.uploadStatusLabel->setText(
+            QString("正在上传 %1%  （%2 / %3）")
+                .arg(percent, 0, 'f', 1)
+                .arg(BackendFileAttachments::formatSize(
+                    received
+                ))
+                .arg(BackendFileAttachments::formatSize(
+                    total
+                ))
+        );
+    }
+}
+
+
+void BackendController::setUploadBusy(bool busy)
+{
+    m_state.uploadBusy = busy;
+
+    setHistoryControlsEnabled(m_ui, m_state);
+    setAccountControlsEnabled(m_ui, m_state);
+
+    if (m_ui.sendButton) {
+        m_ui.sendButton->setEnabled(
+            !busy &&
+            m_state.connected &&
+            !m_state.assistantActive
+        );
+    }
+
+    if (m_ui.messageInput) {
+        m_ui.messageInput->setEnabled(
+            !busy && m_state.connected
+        );
+    }
+
+    if (m_ui.attachButton) {
+        m_ui.attachButton->setEnabled(
+            !busy && m_state.connected
+        );
+    }
+
+    if (m_ui.disconnectButton) {
+        m_ui.disconnectButton->setEnabled(
+            !busy && m_state.connected
+        );
+    }
+
+    if (m_ui.uploadCancelButton) {
+        m_ui.uploadCancelButton->setEnabled(busy);
+    }
+}
+
+
+void BackendController::resetUploadState()
+{
+    m_uploadTimeoutTimer.stop();
+
+    if (m_upload.fileHandle.isOpen()) {
+        m_upload.fileHandle.close();
+    }
+
+    m_upload.fileHandle.setFileName(QString());
+    m_upload.hash.reset();
+    m_upload.uploadId.clear();
+    m_upload.file = PendingFile();
+    m_upload.chunkSize = 0;
+    m_upload.received = 0;
+    m_upload.nextIndex = 0;
+    m_upload.finishing = false;
+    m_upload.valid = false;
+
+    if (m_ui.uploadProgressRow) {
+        m_ui.uploadProgressRow->hide();
+    }
+
+    if (m_ui.uploadProgressBar) {
+        m_ui.uploadProgressBar->setRange(0, 1000);
+        m_ui.uploadProgressBar->setValue(0);
+    }
+
+    if (m_ui.uploadStatusLabel) {
+        m_ui.uploadStatusLabel->clear();
+    }
+
+    if (m_ui.uploadFileNameLabel) {
+        m_ui.uploadFileNameLabel->clear();
+        m_ui.uploadFileNameLabel->setToolTip(QString());
+    }
+}
+
+
+void BackendController::cancelFileUpload()
+{
+    if (!m_upload.valid) {
+        return;
+    }
+
+    abortFileUpload("用户取消上传", true, true);
+}
+
+
+void BackendController::abortFileUpload(
+    const QString &reason,
+    bool notifyServer,
+    bool userCancelled
+)
+{
+    if (!m_upload.valid) {
+        m_pendingChatText.clear();
+        resetUploadState();
+        m_files.setLocked(false);
+        setUploadBusy(false);
+        return;
+    }
+
+    const QString uploadId = m_upload.uploadId;
+
+    if (notifyServer && m_transport.isConnected()) {
+        sendRequest(
+            makeFileUploadCancelRequest(
+                m_state.userId,
+                m_state.skKey,
+                uploadId
+            )
+        );
+    }
+
+    m_uploadTimeoutTimer.stop();
+
+    if (m_upload.fileHandle.isOpen()) {
+        m_upload.fileHandle.close();
+    }
+
+    resetUploadState();
+    m_files.setLocked(false);
+    setUploadBusy(false);
+    m_pendingChatText.clear();
+
+    appendChatNotice(
+        m_ui,
+        m_state,
+        userCancelled
+            ? QString("文件上传已取消")
+            : QString("文件上传失败：%1").arg(reason),
+        userCancelled
+            ? themeColors(currentTheme()).textMuted
+            : themeColors(currentTheme()).error
+    );
 }

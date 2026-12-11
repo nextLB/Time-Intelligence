@@ -8,9 +8,15 @@ import json
 import logging
 import os
 import re
+import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
+
+from config import (
+    FILE_UPLOAD_FILES_SUFFIX,
+    FILE_UPLOAD_TMP_DIR_NAME,
+)
 
 
 logger = logging.getLogger("agent_engine")
@@ -53,6 +59,18 @@ class ConversationStore:
         """生成新的会话 ID。"""
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         return f"conv_{stamp}_{uuid.uuid4().hex[:8]}"
+
+    def files_dir(self, conversation_id: str) -> Path:
+        """返回会话对应的 .files 目录（可能尚未创建）。"""
+        path = self._conversation_path(conversation_id)
+        return path.with_name(
+            path.stem + FILE_UPLOAD_FILES_SUFFIX
+        )
+
+    def upload_tmp_dir(self) -> Path:
+        """当前用户的文件上传临时目录。"""
+        self.ensure_user_dir()
+        return self.user_dir / FILE_UPLOAD_TMP_DIR_NAME
 
     # --------------------------------------------------------
     # 列表 / 加载 / 保存
@@ -130,8 +148,11 @@ class ConversationStore:
         }
 
     def delete_conversation(self, conversation_id: str) -> None:
-        """删除指定会话文件；文件不存在时抛出 FileNotFoundError。"""
+        """删除会话文件及对应的 .files 附件目录。"""
         path = self._conversation_path(conversation_id)
+        files_dir = path.with_name(
+            path.stem + FILE_UPLOAD_FILES_SUFFIX
+        )
         tmp_path = path.with_name(path.name + ".tmp")
 
         if tmp_path.exists():
@@ -141,11 +162,27 @@ class ConversationStore:
                 pass
 
         if not path.exists():
+            # 即使 JSON 不存在，也尽量清掉可能残留的附件目录
+            self._remove_files_dir(files_dir)
             raise FileNotFoundError(
                 f"会话不存在：{conversation_id}"
             )
 
         path.unlink()
+        self._remove_files_dir(files_dir)
+
+    @staticmethod
+    def _remove_files_dir(files_dir: Path) -> None:
+        if not files_dir.exists():
+            return
+
+        try:
+            shutil.rmtree(files_dir)
+        except OSError:
+            logger.warning(
+                f"删除会话附件目录失败：{files_dir}",
+                exc_info=True,
+            )
 
     def save_conversation(
         self,

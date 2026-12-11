@@ -302,6 +302,94 @@ QJsonObject makeToolConfirmResultRequest(
 }
 
 
+QJsonObject makeFileUploadBeginRequest(
+    int userId,
+    const QString &skKey,
+    const QString &uploadId,
+    const QString &conversationId,
+    const QString &fileName,
+    qint64 fileSize,
+    const QString &mime
+)
+{
+    QJsonObject request;
+
+    request.insert("type", "file_upload_begin");
+    request.insert("user_id", userId);
+    request.insert("sk-key", skKey);
+    request.insert("upload_id", uploadId);
+    request.insert("conversation_id", conversationId);
+    request.insert("file_name", fileName);
+    request.insert(
+        "file_size",
+        static_cast<double>(fileSize)
+    );
+    request.insert("mime", mime);
+
+    return request;
+}
+
+
+QJsonObject makeFileUploadChunkRequest(
+    int userId,
+    const QString &skKey,
+    const QString &uploadId,
+    int index,
+    const QByteArray &dataBase64
+)
+{
+    QJsonObject request;
+
+    request.insert("type", "file_upload_chunk");
+    request.insert("user_id", userId);
+    request.insert("sk-key", skKey);
+    request.insert("upload_id", uploadId);
+    request.insert("index", index);
+    request.insert(
+        "data",
+        QString::fromLatin1(dataBase64)
+    );
+
+    return request;
+}
+
+
+QJsonObject makeFileUploadEndRequest(
+    int userId,
+    const QString &skKey,
+    const QString &uploadId,
+    const QString &sha256
+)
+{
+    QJsonObject request;
+
+    request.insert("type", "file_upload_end");
+    request.insert("user_id", userId);
+    request.insert("sk-key", skKey);
+    request.insert("upload_id", uploadId);
+    request.insert("sha256", sha256);
+
+    return request;
+}
+
+
+QJsonObject makeFileUploadCancelRequest(
+    int userId,
+    const QString &skKey,
+    const QString &uploadId
+)
+{
+    QJsonObject request;
+
+    request.insert("type", "file_upload_cancel");
+    request.insert("user_id", userId);
+    request.insert("sk-key", skKey);
+    request.insert("upload_id", uploadId);
+
+    return request;
+}
+
+
 // ============================================================
 //  二、BackendTransport 实现
 //

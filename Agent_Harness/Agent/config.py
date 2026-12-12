@@ -8,7 +8,28 @@ from dotenv import load_dotenv
 from version.version_info import FULL_NAME
 
 
+# ============================================================
+# 数据集选择（全局开关）
+#
+# True  : 使用项目根目录下的 smallest_datasets（测试/分享数据）
+# False : 使用本机 D:\Agent\Datasets（个人完整数据）
+#
+# 其他开发者 clone 项目后，只需修改这一个变量即可切换整套
+# 数据目录；默认使用 smallest_datasets，方便 clone 后直接运行。
+# ============================================================
+USE_SMALLEST_DATASETS = True
+
 BASE_DIR = Path(__file__).resolve().parent
+
+# 项目根目录：Agent_Harness/Agent -> Agent_Harness -> 项目根
+PROJECT_ROOT = BASE_DIR.parent.parent
+
+# 所有数据集路径都从这里派生，避免在各处重复写绝对路径。
+DATASETS_ROOT = (
+    PROJECT_ROOT / "smallest_datasets"
+    if USE_SMALLEST_DATASETS
+    else Path(r"D:\Agent\Datasets")
+)
 
 LOG_DIR = BASE_DIR / "logs"
 
@@ -19,8 +40,8 @@ LOG_FILE = LOG_DIR / "agent.log"
 # 本地环境变量（SMTP 授权码等敏感配置）
 # ============================================================
 
-# 可按需修改为你的 .env 路径；默认放在 Agent 目录下
-ENV_FILE = Path(r"D:\Agent\Datasets\User_Accounts\.env")
+# .env 跟随数据集根目录切换；文件不存在时跳过加载。
+ENV_FILE = DATASETS_ROOT / "User_Accounts" / ".env"
 
 if ENV_FILE.exists():
     load_dotenv(ENV_FILE, override=False)
@@ -130,14 +151,15 @@ SYSTEM_PROMPT = (
 
 
 # ============================================================
-# RAG / 向量库配置（与 RAG/build_RAG.py 保持一致）
+# RAG / 向量库配置
+# 注意：RAG/pdf_build_RAG.py 是独立入库脚本，路径需单独同步。
 # ============================================================
 
-RAG_MODEL_CACHE_DIR = Path(r"D:\Agent\Datasets\RAG\Models")
+RAG_MODEL_CACHE_DIR = DATASETS_ROOT / "RAG" / "Models"
 
 RAG_EMBED_MODEL_NAME = "BAAI/bge-small-zh-v1.5"
 
-RAG_CHROMA_DIR = Path(r"D:\Agent\Datasets\RAG\chroma_db")
+RAG_CHROMA_DIR = DATASETS_ROOT / "RAG" / "chroma_db"
 
 RAG_COLLECTION_NAME = "rag_docs"
 
@@ -190,7 +212,7 @@ CLIENT_TOOL_MAX_OUTPUT_CHARS = _env_int(
 HISTORY_ENABLED = True
 
 # 历史会话根目录；每个账号使用子目录 u{account_id}_{username}
-HISTORY_ROOT_DIR = Path(r"D:\Agent\Datasets\User_History_Sessions")
+HISTORY_ROOT_DIR = DATASETS_ROOT / "User_History_Sessions"
 
 
 # ============================================================
@@ -242,12 +264,18 @@ CONVERSATION_FILE_READ_MAX_CHARS = _env_int(
 # ============================================================
 
 # 账号数据库（SQLite）
-ACCOUNT_DB_PATH = Path(
-    os.getenv(
-        "ACCOUNT_DB_PATH",
-        r"D:\Agent\Datasets\User_Accounts\accounts.db",
+if USE_SMALLEST_DATASETS:
+    # 测试模式固定使用 smallest_datasets，避免 .env 中的本地路径覆盖。
+    ACCOUNT_DB_PATH = (
+        DATASETS_ROOT / "User_Accounts" / "accounts.db"
     )
-)
+else:
+    ACCOUNT_DB_PATH = Path(
+        os.getenv(
+            "ACCOUNT_DB_PATH",
+            str(DATASETS_ROOT / "User_Accounts" / "accounts.db"),
+        )
+    )
 
 # SMTP 发信配置（建议放在 .env 中，不要写进源码）
 SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
@@ -353,7 +381,7 @@ WEB_FETCH_MAX_CHARS = _env_int("WEB_FETCH_MAX_CHARS", 6000)
 
 # 结果缓存：同一 query 6 小时内不重复请求
 WEB_CACHE_TTL_SECONDS = _env_int("WEB_CACHE_TTL_SECONDS", 21600)
-WEB_CACHE_DIR = Path(r"D:\Agent\Datasets\RAG\Web_Cache")
+WEB_CACHE_DIR = DATASETS_ROOT / "RAG" / "Web_Cache"
 
 
 # ============================================================
@@ -392,12 +420,18 @@ DINGTALK_QUERY_TIMEOUT = _env_int("DINGTALK_QUERY_TIMEOUT", 180)
 DINGTALK_PENDING_DAYS = _env_int("DINGTALK_PENDING_DAYS", 30)
 
 # 钉钉审批表单 schema 的引擎侧导出目录
-DINGTALK_FORM_EXPORT_DIR = Path(
-    os.getenv(
-        "DINGTALK_FORM_EXPORT_DIR",
-        r"D:\Agent\Datasets\DingTalk\Approval_Forms",
+if USE_SMALLEST_DATASETS:
+    # 测试模式固定使用 smallest_datasets，避免 .env 中的本地路径覆盖。
+    DINGTALK_FORM_EXPORT_DIR = (
+        DATASETS_ROOT / "DingTalk" / "Approval_Forms"
     )
-)
+else:
+    DINGTALK_FORM_EXPORT_DIR = Path(
+        os.getenv(
+            "DINGTALK_FORM_EXPORT_DIR",
+            str(DATASETS_ROOT / "DingTalk" / "Approval_Forms"),
+        )
+    )
 
 
 

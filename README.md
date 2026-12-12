@@ -32,7 +32,17 @@
 
 ### windows
 
+First, you need to go to the official Qt6 website to download the Qt6 installer for Windows and install it.
 
+<img src="docs/images/install_windows_one.png" alt="windows上安装Qt6" width="700">
+
+After that, you can create a separate conda environment to handle the installation of the related Python dependencies.
+
+    conda create -n Agent python=3.13
+    conda activate Agent
+    python -m pip install -r ./requirements.txt
+
+After that, just check whether the C and CMake build environment is properly set up.
 
 ## Quick start
 
@@ -40,7 +50,7 @@ After setting up the environment for the corresponding system platform, you can 
 
 ### windows
 
-On a Windows system, open two command line windows using PowerShell or similar, to support running the engine-side and user-side processes, so that it can be used.
+On a Windows system, open two command line windows using PowerShell or similar, to support running the engine-side and user-side processes, so that it can be used. Before running, you need to check whether the USE_SMALLEST_DATASETS flag in config.py under the Agent directory of Agent_Harness is set to True. If it's True, you can just use the smallest_datasets in the project to quickly get started.
 
 engine side
 

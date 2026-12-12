@@ -17,7 +17,7 @@ from version.version_info import FULL_NAME
 # 其他开发者 clone 项目后，只需修改这一个变量即可切换整套
 # 数据目录；默认使用 smallest_datasets，方便 clone 后直接运行。
 # ============================================================
-USE_SMALLEST_DATASETS = True
+USE_SMALLEST_DATASETS = False
 
 BASE_DIR = Path(__file__).resolve().parent
 

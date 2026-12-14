@@ -601,6 +601,7 @@ class DingTalkClient:
         params: dict | None = None,
         json_body: Any = None,
         data_body: Any = None,
+        timeout: int | None = None,
     ) -> tuple[int | None, Any, str]:
         try:
             response = requests.request(
@@ -610,7 +611,7 @@ class DingTalkClient:
                 params=params,
                 json=json_body,
                 data=data_body,
-                timeout=self.timeout,
+                timeout=timeout or self.timeout,
             )
         except requests.RequestException as exc:
             return None, None, str(exc)
@@ -629,6 +630,7 @@ class DingTalkClient:
         *,
         params: dict | None = None,
         json_body: Any = None,
+        timeout: int | None = None,
     ) -> tuple[int | None, Any, str]:
         self.ensure_token()
         headers = {
@@ -642,6 +644,7 @@ class DingTalkClient:
             headers=headers,
             params=params,
             json_body=json_body,
+            timeout=timeout,
         )
 
     def oapi(
@@ -651,6 +654,7 @@ class DingTalkClient:
         *,
         params: dict | None = None,
         json_body: Any = None,
+        timeout: int | None = None,
     ) -> tuple[int | None, Any, str]:
         self.ensure_token()
         query = dict(params or {})
@@ -661,6 +665,7 @@ class DingTalkClient:
             OAPI_BASE + path,
             params=query,
             data_body=json_body,
+            timeout=timeout,
         )
 
 
@@ -1124,6 +1129,55 @@ def forecast_process(
     return result, {}
 
 
+def required_target_select_nodes(forecast_result: dict) -> list[dict]:
+    rules = (
+        forecast_result.get("workflowActivityRules")
+        or forecast_result.get("workflowActivityRuleVOs")
+        or []
+    )
+
+    nodes: list[dict] = []
+
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+
+        is_target = bool(
+            rule.get("isTargetSelect") or rule.get("targetSelect")
+        )
+        actor = rule.get("workflowActor")
+
+        if not is_target or not isinstance(actor, dict):
+            continue
+
+        if not bool(actor.get("required")):
+            continue
+
+        actor_type = str(actor.get("actorType") or "")
+
+        if actor_type and not actor_type.startswith("approver"):
+            continue
+
+        actor_key = str(actor.get("actorKey") or "").strip()
+
+        if not actor_key:
+            continue
+
+        nodes.append(
+            {
+                "activityId": rule.get("activityId") or "",
+                "activityName": rule.get("activityName") or "",
+                "actorKey": actor_key,
+                "actorType": actor.get("actorType") or "approver",
+                "actorSelectionType": actor.get("actorSelectionType") or "",
+                "actorSelectionRange": actor.get("actorSelectionRange") or {},
+                "allowedMulti": bool(actor.get("allowedMulti", True)),
+            }
+        )
+
+    return nodes
+
+
 def get_instance_detail(
     client: DingTalkClient,
     instance_id: str,
@@ -1197,9 +1251,12 @@ def submit_take_a_leave(
     end_time: str = "",
     company: str = "",
     reason: str = "",
+    approver_user_ids: list[str] | None = None,
+    actioner_field: str = "actionerUserIds",
     corp_id: str = "",
     duration_hour: float = 0.0,
     duration_day: float = 0.0,
+    skip_target_select: bool = False,
     extra_form_values: dict | None = None,
     confirmed: bool = False,
 ) -> dict:
@@ -1211,6 +1268,21 @@ def submit_take_a_leave(
             "stage": "failed",
             "message": "originator_user_id 不能为空",
         }
+
+    actioner_field = str(actioner_field or "actionerUserIds").strip()
+
+    if actioner_field not in ("actionerUserIds", "actionerStaffIds"):
+        return {
+            "success": False,
+            "stage": "failed",
+            "message": "actioner_field 只能是 actionerUserIds 或 actionerStaffIds",
+        }
+
+    approver_user_ids = [
+        str(item).strip()
+        for item in (approver_user_ids or [])
+        if str(item).strip()
+    ]
 
     try:
         client = get_client()
@@ -1654,12 +1726,83 @@ def submit_take_a_leave(
         form_component_values,
     )
 
+    target_nodes: list[dict] = []
+
+    if forecast_result is not None:
+        target_nodes = required_target_select_nodes(forecast_result)
+
+    # 6. 自选审批人
+    target_select_actioners: list[dict] | None = None
+
+    if skip_target_select:
+        target_select_actioners = None
+        approver_user_ids = []
+    elif target_nodes and not approver_user_ids:
+        candidates: list[dict] = []
+        seen_candidates: set[str] = set()
+
+        for node in target_nodes:
+            selection_range = node.get("actorSelectionRange") or {}
+
+            for item in selection_range.get("approvals") or []:
+                if not isinstance(item, dict):
+                    continue
+
+                user_id = str(
+                    item.get("workNo")
+                    or item.get("userId")
+                    or ""
+                ).strip()
+
+                if not user_id or user_id in seen_candidates:
+                    continue
+
+                seen_candidates.add(user_id)
+                candidates.append(
+                    {
+                        "userId": user_id,
+                        "name": str(
+                            item.get("userName")
+                            or item.get("name")
+                            or ""
+                        ),
+                        "deptName": "",
+                    }
+                )
+
+        return {
+            "success": False,
+            "stage": "need_approver",
+            "processCode": process_code,
+            "message": "该请假模板需要选择自选审批人，请提供 approver_user_ids。",
+            "targetSelectNodes": target_nodes,
+            "approverCandidates": candidates,
+        }
+
+    if (not skip_target_select) and target_nodes and approver_user_ids:
+        for node in target_nodes:
+            allowed_multi = bool(node.get("allowedMulti", True))
+            user_ids = approver_user_ids
+
+            if not allowed_multi and len(user_ids) > 1:
+                user_ids = user_ids[:1]
+
+            item = {
+                "actionerKey": node["actorKey"],
+                actioner_field: user_ids,
+            }
+            target_select_actioners = target_select_actioners or []
+            target_select_actioners.append(item)
+
     create_payload: dict[str, Any] = {
         "processCode": process_code,
         "originatorUserId": originator_user_id,
         "deptId": int(dept_id),
         "formComponentValues": form_component_values,
     }
+
+    if target_select_actioners:
+        create_payload["targetSelectActioners"] = target_select_actioners
 
     summary = {
         "processCode": process_code,
@@ -1681,15 +1824,15 @@ def submit_take_a_leave(
             "durationInDay": duration_in_day,
             "source": duration_source,
         },
+        "targetSelectNodes": target_nodes,
+        "targetSelectActioners": target_select_actioners,
+        "skipTargetSelect": bool(skip_target_select),
         "formComponentValues": form_component_values,
         "forecast": forecast_result,
         "forecastError": forecast_error,
         "corpId": corp_id,
         "submitUrl": template_url,
-        "note": (
-            "审批单创建后，审批人按模板流程自动分配；"
-            "如模板含发起人自选节点，请到钉钉客户端手动选择。"
-        ),
+        "note": "创建后请在钉钉客户端确认审批人；如需调整可在客户端转交。",
     }
 
     if not confirmed:
@@ -1780,13 +1923,16 @@ def dingtalk_take_a_leave(
     end_time: str = "",
     company: str = "",
     reason: str = "",
+    approver_user_ids: list[str] | None = None,
+    actioner_field: str = "actionerUserIds",
     corp_id: str = "",
     duration_hour: float = 0.0,
     duration_day: float = 0.0,
+    skip_target_select: bool = False,
     extra_form_values: dict | None = None,
     confirmed: bool = False,
 ) -> dict:
-    """提交钉钉请假审批（DDHolidayField 套件），不自动设置审批人。
+    """提交钉钉请假审批（DDHolidayField 套件）。
 
     参数：
         originator_user_id: 发起人钉钉 userId。
@@ -1800,8 +1946,14 @@ def dingtalk_take_a_leave(
             halfDay: yyyy-MM-dd 上午/下午
         company: 所属公司，必须命中模板下拉选项。
         reason: 请假事由。
+        approver_user_ids: 自选审批人 userId 列表；为空且 forecast 返回必选
+            自选节点时，工具返回 need_approver 和候选人。
+        actioner_field: 公开 API 用 actionerUserIds（默认）；
+            dws 网关用 actionerStaffIds。
         corp_id: 企业 CorpId；留空时从模板 submitUrl 自动提取。
         duration_hour / duration_day: 服务端时长不可用时的测试兜底，正式环境不要用。
+        skip_target_select: 为 true 时不提交 targetSelectActioners，
+            先只创建表单，审批人后续在钉钉客户端手动选择。
         extra_form_values: 额外表单字段，按控件 label 传值。
         confirmed: false 时只预检并返回 confirm；true 时真正创建。
 
@@ -1811,14 +1963,9 @@ def dingtalk_take_a_leave(
             stage 取值：
                 need_template / need_leave_type / need_company /
                 need_form_values / need_time / need_duration_permission /
-                unsupported / confirm / submitted / failed
+                need_approver / unsupported / confirm / submitted / failed
             instanceId（submitted 时）
-            formComponentValues / forecast / createError
-
-    注意：
-        工具不会主动设置“发起人自选”审批人；
-        审批人按模板流程自动分配。若模板含自选节点，
-        创建成功后请到钉钉客户端手动选择。
+            formComponentValues / targetSelectActioners / forecast / createError
     """
     return submit_take_a_leave(
         originator_user_id=originator_user_id,
@@ -1831,9 +1978,12 @@ def dingtalk_take_a_leave(
         end_time=end_time,
         company=company,
         reason=reason,
+        approver_user_ids=approver_user_ids,
+        actioner_field=actioner_field,
         corp_id=corp_id,
         duration_hour=duration_hour,
         duration_day=duration_day,
+        skip_target_select=skip_target_select,
         extra_form_values=extra_form_values,
         confirmed=confirmed,
     )
@@ -1861,15 +2011,71 @@ def parse_test_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--leave-code", default="")
     parser.add_argument("--company", default=DEFAULT_COMPANY)
     parser.add_argument("--reason", default=DEFAULT_REASON)
+    parser.add_argument("--approver-user-ids", default="")
+    parser.add_argument(
+        "--actioner-field",
+        choices=("actionerUserIds", "actionerStaffIds"),
+        default="actionerUserIds",
+    )
     parser.add_argument("--start", default="")
     parser.add_argument("--end", default="")
     parser.add_argument("--corp-id", default=os.getenv("DINGTALK_CORP_ID", "").strip())
     parser.add_argument("--duration-hour", type=float, default=0.0)
     parser.add_argument("--duration-day", type=float, default=0.0)
+    parser.add_argument("--skip-approver", action="store_true")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--yes", action="store_true")
+    parser.add_argument("--no-prompt", action="store_true")
 
     return parser.parse_args(argv)
+
+
+def print_approvers(candidates: list[dict]) -> None:
+    print()
+    print(f"可选审批人（共 {len(candidates)} 个）：")
+
+    for index, item in enumerate(candidates, start=1):
+        tags = []
+
+        if item.get("admin"):
+            tags.append("管理员")
+        if item.get("leader"):
+            tags.append("主管")
+
+        tag = f" [{'/'.join(tags)}]" if tags else ""
+        print(
+            f"  {index}. {item.get('name') or '(未知姓名)'} | "
+            f"{item.get('deptName') or '-'} | "
+            f"userId={item.get('userId')}{tag}"
+        )
+
+
+def choose_approvers(candidates: list[dict]) -> list[str]:
+    print_approvers(candidates)
+
+    try:
+        raw = input("请输入审批人编号（逗号分隔，回车跳过）：").strip()
+    except EOFError:
+        return []
+
+    selected: list[str] = []
+
+    for part in re.split(r"[,，\s]+", raw):
+        if not part:
+            continue
+
+        try:
+            index = int(part)
+        except ValueError:
+            continue
+
+        if 1 <= index <= len(candidates):
+            user_id = str(candidates[index - 1]["userId"])
+
+            if user_id not in selected:
+                selected.append(user_id)
+
+    return selected
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1879,6 +2085,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.serve:
         mcp.run(transport="stdio")
         return 0
+
+    approver_ids = [
+        part.strip()
+        for part in re.split(r"[,，\s]+", args.approver_user_ids)
+        if part.strip()
+    ]
 
     common = dict(
         originator_user_id=args.user_id,
@@ -1891,9 +2103,12 @@ def main(argv: list[str] | None = None) -> int:
         end_time=args.end,
         company=args.company,
         reason=args.reason,
+        approver_user_ids=approver_ids or None,
+        actioner_field=args.actioner_field,
         corp_id=args.corp_id,
         duration_hour=args.duration_hour,
         duration_day=args.duration_day,
+        skip_target_select=bool(args.skip_approver),
     )
 
     result = submit_take_a_leave(confirmed=False, **common)
@@ -1907,6 +2122,25 @@ def main(argv: list[str] | None = None) -> int:
         if common["start_time"] and common["end_time"]:
             result = submit_take_a_leave(confirmed=False, **common)
             stage = result.get("stage")
+
+    if stage == "need_approver":
+        candidates = result.get("approverCandidates") or []
+
+        if args.no_prompt:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            print("\n请用 --approver-user-ids 指定审批人后重跑。")
+            return 0
+
+        selected = choose_approvers(candidates)
+
+        if not selected:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            print("\n未选择审批人，已停止。")
+            return 0
+
+        common["approver_user_ids"] = selected
+        result = submit_take_a_leave(confirmed=False, **common)
+        stage = result.get("stage")
 
     if stage == "confirm" and args.execute:
         if not args.yes:

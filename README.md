@@ -42,7 +42,9 @@ After that, you can create a separate conda environment to handle the installati
     conda activate Agent
     python -m pip install -r ./requirements.txt
 
-After that, just check whether the C and CMake build environment is properly set up.
+After that, just check whether the C++ and CMake build environment is properly set up. You can go to the CMake official website and download an installer like cmake-x.x.x-windows-x86_64.msi to install it. During installation, check the options 'Add CMake to the system PATH for all users' and 'Create CMake Desktop Icon'. After that, you can use the following commands to check if the environment is set up correctly.
+
+    cmake --version
 
 ## Quick start
 

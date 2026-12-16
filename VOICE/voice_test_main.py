@@ -32,7 +32,7 @@ TARGET_LOUDNESS_DB = -18.0   # 目标响度，越小越响：-15 更响，-20 �
 MAX_GAIN_DB        = 20.0    # 单帧最大提升量，防止放大底噪
 
 NUM_THREADS   = 4
-OUTPUT_DEVICE = 4        # 你的耳机 OHR730
+OUTPUT_DEVICE = 3        # 指定的输出设备
 PLAY_SR       = 48000    # 播放用采样率（重采样后）
 
 ENABLE_ASR = True

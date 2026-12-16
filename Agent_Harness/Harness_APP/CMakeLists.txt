@@ -121,6 +121,28 @@ qt_add_executable(main
     resources.qrc
 )
 
+# ==================================================
+# Windows 可执行文件图标（嵌入 PE 资源）
+#
+# 不新增源码文件：配置阶段在 build 目录生成临时 .rc，
+# 把 resources/Time-Intelligence.ico 编进 main.exe。
+# ==================================================
+if(WIN32)
+    enable_language(RC)
+
+    set(HARNESS_ICON_RC
+        "${CMAKE_CURRENT_BINARY_DIR}/harness_app_icon.rc")
+
+    file(WRITE "${HARNESS_ICON_RC}"
+        "IDI_ICON1 ICON \"${CMAKE_CURRENT_SOURCE_DIR}/resources/Time-Intelligence.ico\"\n")
+
+    target_sources(main PRIVATE "${HARNESS_ICON_RC}")
+
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/Time-Intelligence.ico"
+    )
+endif()
+
 # 由 version/harness_version_info.json 生成 C++ 版本头文件
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/version/harness_version.h.in"
@@ -151,6 +173,67 @@ endif()
 # Android 应用信息（仅 Android 构建生效）
 # ==================================================
 if(ANDROID)
+    # ==================================================
+    # Android 应用图标
+    #
+    # 不新增源码文件：配置阶段用 Python + Pillow 从
+    # resources/Time-Intelligence.ico 生成各密度 launcher PNG
+    # 到 build 目录，再作为自定义 Android 资源打包。
+    # ==================================================
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+    set(HARNESS_ANDROID_RES_DIR
+        "${CMAKE_CURRENT_BINARY_DIR}/harness_android_res")
+
+    set(HARNESS_ICON_PYTHON_CODE "
+from pathlib import Path
+import sys
+
+from PIL import Image
+
+ico_path = Path(sys.argv[1])
+out_dir = Path(sys.argv[2])
+
+sizes = [
+    ('mdpi', 48),
+    ('hdpi', 72),
+    ('xhdpi', 96),
+    ('xxhdpi', 144),
+    ('xxxhdpi', 192),
+]
+
+with Image.open(ico_path) as source:
+    if hasattr(source, 'ico'):
+        source.size = max(source.ico.sizes())
+    image = source.convert('RGBA')
+
+if image.width != image.height:
+    raise SystemExit('图标源不是正方形，请先重新生成 Time-Intelligence.ico')
+
+for density, size in sizes:
+    target_dir = out_dir / 'res' / ('mipmap-' + density)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    image.resize((size, size), Image.Resampling.LANCZOS).save(
+        target_dir / 'ic_launcher.png', format='PNG')
+")
+
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" -c "${HARNESS_ICON_PYTHON_CODE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/resources/Time-Intelligence.ico"
+                "${HARNESS_ANDROID_RES_DIR}"
+        RESULT_VARIABLE HARNESS_ICON_RESULT
+    )
+
+    if(NOT HARNESS_ICON_RESULT EQUAL 0)
+        message(FATAL_ERROR
+            "生成 Android 图标失败：请确认当前 Python 环境已安装 Pillow"
+            "（先 conda activate Agent 再运行打包脚本）。")
+    endif()
+
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/Time-Intelligence.ico"
+    )
+
     set_target_properties(main PROPERTIES
         # 包名/版本号在 version/harness_version_info.json 中修改
         QT_ANDROID_PACKAGE_NAME
@@ -161,6 +244,10 @@ if(ANDROID)
             ${HARNESS_ANDROID_VERSION_CODE}
         QT_ANDROID_VERSION_NAME
             "${HARNESS_VERSION_NUMBER}"
+        QT_ANDROID_PACKAGE_SOURCE_DIR
+            "${HARNESS_ANDROID_RES_DIR}"
+        QT_ANDROID_APP_ICON
+            "@mipmap/ic_launcher"
     )
 
     # 允许应用通过 TCP 连接 PC 上的引擎

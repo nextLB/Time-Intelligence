@@ -31,7 +31,7 @@ int main(int argc, char *argv[])
         QString::fromUtf8(HARNESS_FULL_NAME)
     );
     app.setOrganizationName("PersonalProjects");
-    app.setWindowIcon(QIcon(":/resources/1.png"));
+    app.setWindowIcon(QIcon(":/resources/Time-Intelligence.ico"));
 
     // 启动时读取上次保存的主题（暗夜/白昼），默认暗夜。
     applyTheme(app, loadThemeSetting());

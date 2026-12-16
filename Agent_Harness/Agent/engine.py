@@ -52,6 +52,7 @@ from config import (
 from conversation_store import ConversationStore
 from email_sender import EmailSender
 from file_receive import FileReceiveError
+from rag_lazy import start_rag_prewarm
 from user_session import UserSession
 
 
@@ -291,6 +292,7 @@ class AgentEngine:
             daemon=True,
         )
         watcher.start()
+        start_rag_prewarm()
 
         try:
             while self.running:

@@ -40,7 +40,7 @@ from config import (
 from account_store import make_history_key
 from conversation_store import ConversationStore
 from file_receive import FileReceiveManager, save_image_attachment
-from RAG import ChromaRAG
+from rag_lazy import LazyChromaRAG
 from tool_runtime import (
     current_session,
     current_tool_call_id,
@@ -127,7 +127,7 @@ class UserSession:
         )
 
         # RAG：创建独立封装对象（内部类级单例，进程内只加载一次）
-        self.rag = ChromaRAG(enabled=RAG_ENABLED, top_k=RAG_TOP_K)
+        self.rag = LazyChromaRAG(enabled=RAG_ENABLED, top_k=RAG_TOP_K)
 
         # 工具：进程级单例注册表 + 绑定到模型（只绑定一次）
         self.tools = get_default_registry()

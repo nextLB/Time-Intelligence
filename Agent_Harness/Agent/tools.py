@@ -26,6 +26,9 @@ from dingtalk_tools import (
     dingtalk_submit_general_form,
     dingtalk_submit_test_form_one,
 )
+from ding_talk_class.ding_talk_approval_monitor_tools import (
+    register_approval_monitor_tools,
+)
 from tool_runtime import current_session
 from tools_registry import ToolRegistry
 from web_tools import fetch_page, web_search
@@ -414,6 +417,8 @@ def create_default_registry() -> ToolRegistry:
     if WEB_SEARCH_ENABLED:
         registry.register(web_search, executor="local")
         registry.register(fetch_page, executor="local")
+
+    register_approval_monitor_tools(registry)
 
     return registry
 

@@ -39,10 +39,8 @@ int main(int argc, char *argv[])
     MainWindow window;
 
     BackendController controller(
-        // "127.0.0.1",
-        "218.94.152.6",
-        // 9000,
-        20001,
+        "127.0.0.1",
+        9000,
         &window
     );
 

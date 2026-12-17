@@ -1,5 +1,6 @@
 #include "backend_event_handler.h"
 
+#include "backend_approval_notification.h"
 #include "backend_renderer.h"
 #include "main_window.h"
 #include "ui_theme.h"
@@ -1198,7 +1199,53 @@ void handleBackendEvent(
     }
 
     // --------------------------------------------------------
-    // 12. 其他暂未处理的事件
+    // 12. 钉钉审批待办通知
+    // --------------------------------------------------------
+
+    else if (eventType == "approval_notification"
+             || eventType == "approval_notification_summary") {
+        const int accountId = event.value("account_id").toInt(0);
+        const bool summary =
+            eventType == "approval_notification_summary";
+        const bool accountMatches =
+            accountId <= 0
+            || state.accountId <= 0
+            || accountId == state.accountId;
+
+        if (state.loggedIn && accountMatches && ui.chatView) {
+            QString text = event.value("text").toString().trimmed();
+
+            if (text.isEmpty()) {
+                const int count = event.value("count").toInt(0);
+                const QString title =
+                    event.value("title").toString().trimmed();
+                const QString changeLabel =
+                    event.value("change_label").toString().trimmed();
+
+                if (summary && count > 0) {
+                    text = QString("有 %1 条新审批").arg(count);
+                } else if (!changeLabel.isEmpty()
+                           && !title.isEmpty()) {
+                    text = changeLabel + "：" + title;
+                } else if (!title.isEmpty()) {
+                    text = title;
+                } else if (!changeLabel.isEmpty()) {
+                    text = changeLabel;
+                }
+            }
+
+            if (!text.isEmpty()) {
+                showApprovalNotificationBubble(
+                    ui.chatView,
+                    text,
+                    summary
+                );
+            }
+        }
+    }
+
+    // --------------------------------------------------------
+    // 13. 其他暂未处理的事件
     // --------------------------------------------------------
 
     else {

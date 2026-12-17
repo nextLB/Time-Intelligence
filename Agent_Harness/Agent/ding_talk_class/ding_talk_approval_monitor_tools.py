@@ -38,6 +38,20 @@ def _load_monitor_module():
     return ding_talk_approval_monitor
 
 
+def _register_notification_session(session) -> int:
+    """登记当前已连接的 UserSession，并补发未读通知汇总。"""
+    if session is None or not callable(getattr(session, "send", None)):
+        return 0
+
+    try:
+        from ding_talk_class import ding_talk_approval_notifier
+
+        return ding_talk_approval_notifier.register_session(session)
+    except Exception:
+        logger.exception("登记审批通知会话失败")
+        return 0
+
+
 def _session_account_and_user(session, user_id: str) -> tuple[int, str]:
     """从当前会话取 App 账号 ID，并解析实际钉钉 userId。"""
     uid = str(user_id or "").strip()
@@ -99,6 +113,9 @@ def dingtalk_start_approval_monitor(
             "error": f"启动钉钉审批监控失败：{exc}",
         })
 
+    if isinstance(result, dict) and result.get("success"):
+        _register_notification_session(session)
+
     return _json_result(result)
 
 
@@ -154,6 +171,9 @@ def dingtalk_list_approval_events(
             "error": f"查询钉钉审批事件失败：{exc}",
         })
 
+    if isinstance(result, dict) and result.get("success"):
+        _register_notification_session(session)
+
     return _json_result(result)
 
 
@@ -185,6 +205,9 @@ def dingtalk_stop_approval_monitor(user_id: str = "") -> str:
             "success": False,
             "error": f"停止钉钉审批监控失败：{exc}",
         })
+
+    if isinstance(result, dict) and result.get("success"):
+        _register_notification_session(session)
 
     return _json_result(result)
 

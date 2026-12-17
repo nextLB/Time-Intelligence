@@ -776,6 +776,7 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
         target_names=None,
         detail_fetcher: Callable[[str], Any] | None = None,
         print_raw_event: bool = PRINT_RAW_EVENT,
+        event_listener: Callable[[dict[str, Any]], None] | None = None,
     ):
         super().__init__()
 
@@ -805,6 +806,7 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
 
         self.detail_fetcher = detail_fetcher or fetch_instance_detail
         self.print_raw_event = bool(print_raw_event)
+        self.event_listener = event_listener
 
         # 每个钉钉 userId 维护自己的待处理任务集合，与原脚本单用户语义一致，
         # 同时避免多个账号的 taskId 互相干扰。
@@ -867,6 +869,16 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
 
         next_all[staff_id] = staff_tasks
         return next_all, None, len(staff_tasks)
+
+    def _emit_event_listener(self, record: dict[str, Any]) -> None:
+        """通知已写入事件库后，把精简记录交给通知模块。"""
+        if self.event_listener is None:
+            return
+
+        try:
+            self.event_listener(record)
+        except Exception:
+            logger.exception("执行审批事件通知回调失败")
 
     async def process(self, event) -> tuple[int, str]:
         """Stream SDK 收到事件后调用；处理过程不抛异常，避免重复推送。"""
@@ -954,6 +966,21 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
                     self.print_raw_event,
                 )
             )
+
+            self._emit_event_listener({
+                "event_id": event_id,
+                "staff_id": staff_id,
+                "change_type": change_type,
+                "change_label": change_type_label(
+                    change_type,
+                    is_new_task,
+                ),
+                "process_instance_id": process_instance_id,
+                "task_id": task_id,
+                "title": str(data.get("title") or ""),
+                "is_new_task": is_new_task,
+                "received_at": received_at,
+            })
 
             if process_instance_id:
                 detail_task = asyncio.create_task(
@@ -1044,6 +1071,7 @@ class ApprovalMonitorService:
         client_id: str | None = None,
         client_secret: str | None = None,
         print_raw_event: bool = PRINT_RAW_EVENT,
+        event_listener: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.store = store
         self.client_id = str(
@@ -1055,6 +1083,7 @@ class ApprovalMonitorService:
             else client_secret
         ).strip()
         self.print_raw_event = bool(print_raw_event)
+        self.event_listener = event_listener
 
         self._thread: threading.Thread | None = None
         self._handler: ApprovalMonitorEventHandler | None = None
@@ -1088,6 +1117,7 @@ class ApprovalMonitorService:
                 self.store.enabled_target_ids,
                 self.store.enabled_target_names,
                 print_raw_event=self.print_raw_event,
+                event_listener=self.event_listener,
             )
             self._handler = handler
 
@@ -1174,12 +1204,22 @@ def get_event_store() -> ApprovalEventStore:
         return _store
 
 
+def _dispatch_approval_event_notification(record: dict[str, Any]) -> None:
+    """把新保存的审批事件交给通知模块（延迟导入避免循环依赖）。"""
+    from ding_talk_class import ding_talk_approval_notifier
+
+    ding_talk_approval_notifier.notify_approval_event(record)
+
+
 def _get_or_create_service(store: ApprovalEventStore) -> ApprovalMonitorService:
     global _service
 
     with _service_lock:
         if _service is None:
-            _service = ApprovalMonitorService(store)
+            _service = ApprovalMonitorService(
+                store,
+                event_listener=_dispatch_approval_event_notification,
+            )
 
         return _service
 

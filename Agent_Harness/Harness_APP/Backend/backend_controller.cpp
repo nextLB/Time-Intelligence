@@ -3,6 +3,7 @@
 #include "backend_event_handler.h"
 #include "backend_renderer.h"
 #include "backend_tools.h"
+#include "backend_work_order.h"
 
 #include <QAbstractButton>
 #include <QAbstractScrollArea>
@@ -14,6 +15,7 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QDialog>
+#include <QDesktopServices>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
@@ -548,6 +550,14 @@ void BackendController::bindUi(const BackendUiRefs &refs)
 {
     m_ui = refs;
 
+    m_dingTalkAuthPollTimer.setInterval(1000);
+    QObject::connect(
+        &m_dingTalkAuthPollTimer,
+        &QTimer::timeout,
+        this,
+        [this]() { pollDingTalkLoginStatus(); }
+    );
+
     // 附件管理器绑定附件栏容器。
     m_images.setContainer(refs.attachmentBar);
     m_files.setContainer(refs.fileAttachmentBar);
@@ -704,6 +714,20 @@ void BackendController::bindUi(const BackendUiRefs &refs)
         &QPushButton::clicked,
         this,
         [this]() { onNewConversationClicked(); }
+    );
+
+    QObject::connect(
+        refs.workOrderButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onWorkOrderClicked(); }
+    );
+
+    QObject::connect(
+        refs.dingtalkLoginButton,
+        &QPushButton::clicked,
+        this,
+        [this]() { onDingTalkLoginClicked(); }
     );
 
     QObject::connect(
@@ -2049,6 +2073,18 @@ void BackendController::onJsonLineReceived(
     const QString eventType =
         event.value("type").toString();
 
+    if (eventType.startsWith("dingtalk_auth_")) {
+        handleDingTalkAuthEvent(event);
+        return;
+    }
+
+    if (eventType.startsWith("work_order_")) {
+        if (m_workOrderDialog != nullptr) {
+            m_workOrderDialog->handleServerEvent(event);
+        }
+        return;
+    }
+
     // tool_call_request / tool_confirm_request / history_exported
     // 需要 Controller 立即处理，其余事件统一交给事件处理器。
     if (eventType == "tool_call_request") {
@@ -2097,6 +2133,7 @@ void BackendController::onJsonLineReceived(
     }
 
     handleBackendEvent(line, m_ui, m_state);
+    updateDingTalkBindingLabel();
 
     // 事件处理完、BackendState 已更新后，再同步本地账号簿。
     if (eventType == "logged_in" ||
@@ -2173,6 +2210,159 @@ void BackendController::onJsonLineReceived(
         applySavedAccountToLoginForm(
             m_savedAccounts.lastUsedAccountId()
         );
+    }
+}
+
+
+void BackendController::onWorkOrderClicked()
+{
+    if (!m_state.loggedIn) {
+        return;
+    }
+
+    if (m_workOrderDialog == nullptr) {
+        m_workOrderDialog = new WorkOrderDialog(
+            m_ui.chatView != nullptr
+                ? m_ui.chatView->window()
+                : nullptr,
+            [this](const QJsonObject &request) {
+                sendRequest(request);
+            }
+        );
+        m_workOrderDialog->setModal(false);
+    }
+
+    m_workOrderDialog->show();
+    m_workOrderDialog->raise();
+    m_workOrderDialog->activateWindow();
+}
+
+
+void BackendController::updateDingTalkBindingLabel()
+{
+    if (m_ui.dingtalkBindingLabel == nullptr) {
+        return;
+    }
+    if (m_dingTalkAuthPollTimer.isActive()) {
+        return;
+    }
+    const QString userId = m_ui.dingtalkUserIdInput
+        ? m_ui.dingtalkUserIdInput->text().trimmed()
+        : QString();
+    m_ui.dingtalkBindingLabel->setText(
+        userId.isEmpty()
+            ? QStringLiteral("钉钉账号：未绑定")
+            : QStringLiteral("钉钉账号：已绑定 userId %1").arg(userId)
+    );
+}
+
+
+void BackendController::onDingTalkLoginClicked()
+{
+    if (!m_state.loggedIn) {
+        return;
+    }
+
+    m_dingTalkAuthPollTimer.stop();
+    m_dingTalkAuthState.clear();
+    if (m_ui.dingtalkBindingLabel) {
+        m_ui.dingtalkBindingLabel->setText("钉钉账号：正在启动授权…");
+    }
+    QJsonObject request;
+    request.insert("type", "dingtalk_auth_start");
+    sendRequest(request);
+}
+
+
+void BackendController::pollDingTalkLoginStatus()
+{
+    if (m_dingTalkAuthState.isEmpty() || !m_state.loggedIn) {
+        m_dingTalkAuthPollTimer.stop();
+        return;
+    }
+    QJsonObject request;
+    request.insert("type", "dingtalk_auth_status");
+    request.insert("state", m_dingTalkAuthState);
+    sendRequest(request);
+}
+
+
+void BackendController::handleDingTalkAuthEvent(const QJsonObject &event)
+{
+    const QString type = event.value("type").toString();
+
+    if (type == "dingtalk_auth_started") {
+        if (!event.value("success").toBool()) {
+            m_dingTalkAuthPollTimer.stop();
+            if (m_ui.dingtalkBindingLabel) {
+                m_ui.dingtalkBindingLabel->setText(
+                    "钉钉账号：" + event.value("message").toString()
+                );
+            }
+            return;
+        }
+        m_dingTalkAuthState = event.value("state").toString();
+        if (m_ui.dingtalkBindingLabel) {
+            m_ui.dingtalkBindingLabel->setText("钉钉账号：等待钉钉授权…");
+        }
+        m_dingTalkAuthPollTimer.start();
+        QDesktopServices::openUrl(QUrl(event.value("authUrl").toString()));
+        return;
+    }
+
+    if (type == "dingtalk_auth_status_result") {
+        const QString status = event.value("status").toString();
+        if (status == "success") {
+            m_dingTalkAuthPollTimer.stop();
+            m_dingTalkAuthState.clear();
+            const QString userId = event.value("dingtalkUserId").toString();
+            const QString name = event.value("name").toString();
+            if (m_ui.dingtalkUserIdInput && !userId.isEmpty()) {
+                m_ui.dingtalkUserIdInput->setText(userId);
+            }
+            if (m_ui.dingtalkBindingLabel) {
+                m_ui.dingtalkBindingLabel->setText(
+                    name.isEmpty()
+                        ? QString("钉钉账号：已绑定 userId %1").arg(userId)
+                        : QString("钉钉账号：已绑定 %1（%2）").arg(name, userId)
+                );
+            }
+            return;
+        }
+        if (status == "pending" || status == "processing") {
+            if (m_ui.dingtalkBindingLabel) {
+                m_ui.dingtalkBindingLabel->setText("钉钉账号：等待钉钉授权…");
+            }
+            return;
+        }
+        m_dingTalkAuthPollTimer.stop();
+        m_dingTalkAuthState.clear();
+        if (m_ui.dingtalkBindingLabel) {
+            m_ui.dingtalkBindingLabel->setText(
+                "钉钉登录失败：" + event.value("message").toString()
+            );
+        }
+        return;
+    }
+
+    if (type == "dingtalk_auth_error") {
+        m_dingTalkAuthPollTimer.stop();
+        m_dingTalkAuthState.clear();
+        if (m_ui.dingtalkBindingLabel) {
+            m_ui.dingtalkBindingLabel->setText(
+                "钉钉登录失败：" + event.value("message").toString()
+            );
+        }
+        return;
+    }
+
+    if (type == "dingtalk_auth_unbound") {
+        m_dingTalkAuthPollTimer.stop();
+        m_dingTalkAuthState.clear();
+        if (m_ui.dingtalkUserIdInput) {
+            m_ui.dingtalkUserIdInput->clear();
+        }
+        updateDingTalkBindingLabel();
     }
 }
 

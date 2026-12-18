@@ -29,6 +29,7 @@ from dingtalk_tools import (
 from ding_talk_class.ding_talk_approval_monitor_tools import (
     register_approval_monitor_tools,
 )
+from work_order_class.work_order_tools import register_work_order_tools
 from tool_runtime import current_session
 from tools_registry import ToolRegistry
 from web_tools import fetch_page, web_search
@@ -419,6 +420,7 @@ def create_default_registry() -> ToolRegistry:
         registry.register(fetch_page, executor="local")
 
     register_approval_monitor_tools(registry)
+    register_work_order_tools(registry)
 
     return registry
 

@@ -43,6 +43,7 @@ class QListWidgetItem;
 class QMimeData;
 class QProgressBar;
 class QWidget;
+class WorkOrderDialog;
 
 
 // ============================================================
@@ -156,6 +157,10 @@ private:
     void onLoginClicked();
     void onRegisterClicked();
     void onSendCodeClicked();
+    void onDingTalkLoginClicked();
+    void pollDingTalkLoginStatus();
+    void updateDingTalkBindingLabel();
+    void handleDingTalkAuthEvent(const QJsonObject &event);
 
     // 认证请求统一入口：未连接时先建连并暂存请求。
     void sendAuthRequest(const QJsonObject &request);
@@ -169,6 +174,7 @@ private:
 
     // ---------------- 历史会话动作 ----------------
     void onNewConversationClicked();
+    void onWorkOrderClicked();
     void onRefreshHistoryClicked();
     void onSaveConversationClicked();
     void onConversationSelected(QListWidgetItem *item);
@@ -317,8 +323,11 @@ private:
     };
 
     PendingExport m_pendingExport;
+    QString m_dingTalkAuthState;
+    QTimer m_dingTalkAuthPollTimer;
 
     LocalToolExecutor m_localTools;         // 客户端工具执行器
+    WorkOrderDialog *m_workOrderDialog = nullptr; // App 内工单窗口
 };
 
 #endif // BACKEND_CONTROLLER_H

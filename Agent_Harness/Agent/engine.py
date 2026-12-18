@@ -525,6 +525,52 @@ class AgentEngine:
                             account,
                         )
 
+                    elif request_type.startswith("work_order_"):
+                        try:
+                            from work_order_class.work_order_protocol import (
+                                handle_work_order_request,
+                            )
+
+                            handle_work_order_request(
+                                request,
+                                account=account,
+                                send=lambda event: _send_event(conn, event),
+                            )
+                        except Exception:
+                            logger.exception("处理工单请求失败")
+                            _send_event(
+                                conn,
+                                {
+                                    "type": "work_order_error",
+                                    "request_type": request_type,
+                                    "success": False,
+                                    "message": "处理工单请求失败",
+                                },
+                            )
+
+                    elif request_type.startswith("dingtalk_auth_"):
+                        try:
+                            from ding_talk_class.dingtalk_oauth import (
+                                handle_dingtalk_auth_request,
+                            )
+
+                            handle_dingtalk_auth_request(
+                                request,
+                                account=account,
+                                send=lambda event: _send_event(conn, event),
+                            )
+                        except Exception:
+                            logger.exception("处理钉钉登录请求失败")
+                            _send_event(
+                                conn,
+                                {
+                                    "type": "dingtalk_auth_error",
+                                    "request_type": request_type,
+                                    "success": False,
+                                    "message": "处理钉钉登录请求失败",
+                                },
+                            )
+
                     elif request_type == "disconnect":
                         self._handle_disconnect(conn, session)
                         session = None

@@ -217,9 +217,27 @@ MainWindow::MainWindow(QWidget *parent)
     loginButton->setFixedHeight(36);
     loginButton->setCursor(Qt::PointingHandCursor);
 
+    auto *forgotPasswordButton = new QPushButton(
+        "忘记密码？",
+        loginTab
+    );
+
+    forgotPasswordButton->setObjectName("forgotPasswordButton");
+    forgotPasswordButton->setFlat(true);
+    forgotPasswordButton->setCursor(Qt::PointingHandCursor);
+    forgotPasswordButton->setToolTip("通过注册邮箱验证码重置密码");
+
+    auto *loginOptionsRow = new QHBoxLayout();
+
+    loginOptionsRow->setContentsMargins(0, 0, 0, 0);
+    loginOptionsRow->setSpacing(8);
+    loginOptionsRow->addWidget(rememberPasswordCheck);
+    loginOptionsRow->addStretch(1);
+    loginOptionsRow->addWidget(forgotPasswordButton);
+
     loginLayout->addWidget(loginAccountInput);
     loginLayout->addWidget(loginPasswordInput);
-    loginLayout->addWidget(rememberPasswordCheck);
+    loginLayout->addLayout(loginOptionsRow);
     loginLayout->addWidget(loginButton);
     loginLayout->addStretch(1);
 
@@ -900,6 +918,127 @@ MainWindow::MainWindow(QWidget *parent)
 
 
     // --------------------------------------------------------
+    // 2.5 重置密码弹窗（忘记密码）
+    // --------------------------------------------------------
+
+    auto *resetPasswordDialog = new QDialog(this);
+
+    resetPasswordDialog->setObjectName("resetPasswordDialog");
+    resetPasswordDialog->setWindowTitle("重置密码");
+    resetPasswordDialog->setModal(true);
+    resetPasswordDialog->setFixedWidth(420);
+
+    m_resetPasswordDialog = resetPasswordDialog;
+
+    auto *resetLayout = new QVBoxLayout(resetPasswordDialog);
+
+    resetLayout->setContentsMargins(24, 22, 24, 20);
+    resetLayout->setSpacing(10);
+
+    auto *resetTitleLabel = new QLabel(
+        "重置密码",
+        resetPasswordDialog
+    );
+
+    resetTitleLabel->setObjectName("resetTitleLabel");
+    resetTitleLabel->setAlignment(Qt::AlignCenter);
+
+    auto *resetHintLabel = new QLabel(
+        "请输入注册邮箱，获取邮箱验证码后设置新密码。",
+        resetPasswordDialog
+    );
+
+    resetHintLabel->setObjectName("resetHintLabel");
+    resetHintLabel->setWordWrap(true);
+
+    auto *resetEmailInput = new QLineEdit(resetPasswordDialog);
+
+    resetEmailInput->setObjectName("resetEmailInput");
+    resetEmailInput->setPlaceholderText("注册邮箱");
+    resetEmailInput->setFixedHeight(34);
+
+    auto *resetCodeInput = new QLineEdit(resetPasswordDialog);
+
+    resetCodeInput->setObjectName("resetCodeInput");
+    resetCodeInput->setPlaceholderText("邮箱验证码");
+    resetCodeInput->setFixedHeight(34);
+
+    auto *resetSendCodeButton = new QPushButton(
+        "发送验证码",
+        resetPasswordDialog
+    );
+
+    resetSendCodeButton->setObjectName("resetSendCodeButton");
+    resetSendCodeButton->setFixedHeight(34);
+    resetSendCodeButton->setMinimumWidth(110);
+    resetSendCodeButton->setCursor(Qt::PointingHandCursor);
+
+    auto *resetCodeRow = new QHBoxLayout();
+
+    resetCodeRow->setSpacing(8);
+    resetCodeRow->addWidget(resetCodeInput, 1);
+    resetCodeRow->addWidget(resetSendCodeButton);
+
+    auto *resetNewPasswordInput = new QLineEdit(resetPasswordDialog);
+
+    resetNewPasswordInput->setObjectName("resetNewPasswordInput");
+    resetNewPasswordInput->setPlaceholderText("新密码（8~128 位）");
+    resetNewPasswordInput->setEchoMode(QLineEdit::Password);
+    resetNewPasswordInput->setFixedHeight(34);
+
+    auto *resetConfirmPasswordInput = new QLineEdit(
+        resetPasswordDialog
+    );
+
+    resetConfirmPasswordInput->setObjectName(
+        "resetConfirmPasswordInput"
+    );
+    resetConfirmPasswordInput->setPlaceholderText("确认新密码");
+    resetConfirmPasswordInput->setEchoMode(QLineEdit::Password);
+    resetConfirmPasswordInput->setFixedHeight(34);
+
+    auto *resetSubmitButton = new QPushButton(
+        "重置密码",
+        resetPasswordDialog
+    );
+
+    resetSubmitButton->setObjectName("resetSubmitButton");
+    resetSubmitButton->setFixedHeight(34);
+    resetSubmitButton->setCursor(Qt::PointingHandCursor);
+
+    auto *resetCancelButton = new QPushButton(
+        "取消",
+        resetPasswordDialog
+    );
+
+    resetCancelButton->setObjectName("resetCancelButton");
+    resetCancelButton->setFixedHeight(34);
+    resetCancelButton->setCursor(Qt::PointingHandCursor);
+
+    auto *resetButtonRow = new QHBoxLayout();
+
+    resetButtonRow->setSpacing(8);
+    resetButtonRow->addWidget(resetSubmitButton, 1);
+    resetButtonRow->addWidget(resetCancelButton, 1);
+
+    auto *resetStatusLabel = new QLabel("", resetPasswordDialog);
+
+    resetStatusLabel->setObjectName("resetStatusLabel");
+    resetStatusLabel->setWordWrap(true);
+
+    resetLayout->addWidget(resetTitleLabel);
+    resetLayout->addWidget(resetHintLabel);
+    resetLayout->addWidget(resetEmailInput);
+    resetLayout->addLayout(resetCodeRow);
+    resetLayout->addWidget(resetNewPasswordInput);
+    resetLayout->addWidget(resetConfirmPasswordInput);
+    resetLayout->addLayout(resetButtonRow);
+    resetLayout->addWidget(resetStatusLabel);
+
+    resetPasswordDialog->hide();
+
+
+    // --------------------------------------------------------
     // 3. 连接设置弹窗（原顶部连接面板）
     // --------------------------------------------------------
 
@@ -952,6 +1091,17 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui.loginAccountInput = loginAccountInput;
     m_ui.loginPasswordInput = loginPasswordInput;
     m_ui.loginButton = loginButton;
+    m_ui.forgotPasswordButton = forgotPasswordButton;
+
+    m_ui.resetPasswordDialog = resetPasswordDialog;
+    m_ui.resetEmailInput = resetEmailInput;
+    m_ui.resetCodeInput = resetCodeInput;
+    m_ui.resetSendCodeButton = resetSendCodeButton;
+    m_ui.resetNewPasswordInput = resetNewPasswordInput;
+    m_ui.resetConfirmPasswordInput = resetConfirmPasswordInput;
+    m_ui.resetSubmitButton = resetSubmitButton;
+    m_ui.resetCancelButton = resetCancelButton;
+    m_ui.resetStatusLabel = resetStatusLabel;
 
     m_ui.registerEmailInput = registerEmailInput;
     m_ui.registerCodeInput = registerCodeInput;
@@ -1516,8 +1666,8 @@ void MainWindow::updateResponsiveLayout()
         return;
     }
 
-    // 个人信息弹窗宽度跟随屏幕，避免固定 420 在手机上被裁切
-    if (m_profileDialog) {
+    // 个人信息 / 重置密码弹窗宽度跟随屏幕，避免固定 420 在手机上被裁切
+    if (m_profileDialog || m_resetPasswordDialog) {
         int screenWidth = width();
 
         if (QScreen *screen = QGuiApplication::primaryScreen()) {
@@ -1529,7 +1679,13 @@ void MainWindow::updateResponsiveLayout()
             qMin(420, screenWidth - 32)
         );
 
-        m_profileDialog->setFixedWidth(dialogWidth);
+        if (m_profileDialog) {
+            m_profileDialog->setFixedWidth(dialogWidth);
+        }
+
+        if (m_resetPasswordDialog) {
+            m_resetPasswordDialog->setFixedWidth(dialogWidth);
+        }
     }
 
     const bool isAndroid = QGuiApplication::platformName()

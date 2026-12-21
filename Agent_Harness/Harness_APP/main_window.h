@@ -78,6 +78,18 @@ struct BackendUiRefs {
     QLineEdit *loginAccountInput = nullptr;
     QLineEdit *loginPasswordInput = nullptr;
     QPushButton *loginButton = nullptr;
+    QPushButton *forgotPasswordButton = nullptr;
+
+    // 忘记密码 / 重置密码弹窗
+    QDialog *resetPasswordDialog = nullptr;
+    QLineEdit *resetEmailInput = nullptr;
+    QLineEdit *resetCodeInput = nullptr;
+    QPushButton *resetSendCodeButton = nullptr;
+    QLineEdit *resetNewPasswordInput = nullptr;
+    QLineEdit *resetConfirmPasswordInput = nullptr;
+    QPushButton *resetSubmitButton = nullptr;
+    QPushButton *resetCancelButton = nullptr;
+    QLabel *resetStatusLabel = nullptr;
 
     QLineEdit *registerEmailInput = nullptr;
     QLineEdit *registerCodeInput = nullptr;
@@ -168,6 +180,7 @@ private:
     QBoxLayout *m_composerRow = nullptr;
     QPlainTextEdit *m_messageInput = nullptr;
     QDialog *m_profileDialog = nullptr;
+    QDialog *m_resetPasswordDialog = nullptr;
 
     QToolButton *m_menuButton = nullptr;
     QToolButton *m_phoneMenuButton = nullptr;

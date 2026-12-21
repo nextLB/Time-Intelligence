@@ -87,6 +87,7 @@ struct BackendState
     QString accountEmail;           // 邮箱
     QString accountUsername;        // 用户名
     bool authBusy = false;          // 登录/注册/发码进行中
+    bool resetBusy = false;         // 忘记密码发码/重置进行中
     bool accountBusy = false;       // 改资料/改密码/退出进行中
 
     // ---------------- 工具调用渲染 ----------------
@@ -122,6 +123,12 @@ void setAuthStatus(
 
 // 根据 loggedIn / authBusy 启停登录注册控件。
 void setAuthControlsEnabled(
+    const BackendUiRefs &ui,
+    const BackendState &state
+);
+
+// 根据 resetBusy 启停重置密码弹窗内的控件。
+void setResetControlsEnabled(
     const BackendUiRefs &ui,
     const BackendState &state
 );

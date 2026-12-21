@@ -110,6 +110,9 @@ public:
         const QString &password
     );
 
+    // 通过邮箱验证码重置密码后，清除匹配邮箱账号的旧密码密文。
+    bool clearPasswordByEmail(const QString &email);
+
     // 修改用户名 / 邮箱后同步显示信息（accountId 不变）。
     void updateIdentity(
         int accountId,

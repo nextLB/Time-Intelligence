@@ -375,6 +375,22 @@ class AgentEngine:
                             session,
                         )
 
+                    elif request_type == "send_reset_code":
+                        self._handle_send_reset_code(
+                            conn,
+                            request,
+                            account,
+                            session,
+                        )
+
+                    elif request_type == "reset_password":
+                        self._handle_reset_password(
+                            conn,
+                            request,
+                            account,
+                            session,
+                        )
+
                     elif request_type == "register":
                         account = self._handle_register(
                             conn,
@@ -629,6 +645,118 @@ class AgentEngine:
                 "type": "code_sent",
                 "email": email,
                 "expires_in": expires_in,
+            },
+        )
+
+    def _handle_send_reset_code(
+        self,
+        conn: socket.socket,
+        request: dict,
+        account: dict | None,
+        session: UserSession | None,
+    ) -> None:
+        """发送重置密码验证码（仅未登录状态可用）。"""
+        if self._auth_unavailable(conn):
+            return
+
+        if account is not None or session is not None:
+            _send_event(
+                conn,
+                {
+                    "type": "reset_error",
+                    "message": "当前连接已登录，无法重置密码",
+                },
+            )
+            return
+
+        email = str(request.get("email") or "").strip().lower()
+
+        try:
+            expires_in = self.auth.send_reset_code(email)
+        except AuthError as exc:
+            _send_event(
+                conn,
+                {
+                    "type": "reset_error",
+                    "message": str(exc),
+                },
+            )
+            return
+        except Exception:
+            logger.exception("发送重置密码验证码失败")
+            _send_event(
+                conn,
+                {
+                    "type": "reset_error",
+                    "message": "发送验证码失败，请稍后重试",
+                },
+            )
+            return
+
+        _send_event(
+            conn,
+            {
+                "type": "reset_code_sent",
+                "email": email,
+                "expires_in": expires_in,
+            },
+        )
+
+    def _handle_reset_password(
+        self,
+        conn: socket.socket,
+        request: dict,
+        account: dict | None,
+        session: UserSession | None,
+    ) -> None:
+        """校验邮箱验证码并重置密码（仅未登录状态可用）。"""
+        if self._auth_unavailable(conn):
+            return
+
+        if account is not None or session is not None:
+            _send_event(
+                conn,
+                {
+                    "type": "reset_error",
+                    "message": "当前连接已登录，无法重置密码",
+                },
+            )
+            return
+
+        email = str(request.get("email") or "").strip().lower()
+
+        try:
+            self.auth.reset_password(
+                email=email,
+                code=request.get("code", ""),
+                new_password=request.get("new_password", ""),
+            )
+        except AuthError as exc:
+            _send_event(
+                conn,
+                {
+                    "type": "reset_error",
+                    "message": str(exc),
+                },
+            )
+            return
+        except Exception:
+            logger.exception("重置密码失败")
+            _send_event(
+                conn,
+                {
+                    "type": "reset_error",
+                    "message": "重置密码失败，请稍后重试",
+                },
+            )
+            return
+
+        _send_event(
+            conn,
+            {
+                "type": "password_reset",
+                "email": email,
+                "message": "密码已重置，请使用新密码登录",
             },
         )
 

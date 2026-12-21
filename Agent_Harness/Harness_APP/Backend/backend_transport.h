@@ -140,6 +140,16 @@ QJsonObject makeRegisterRequest(
 // send_code：发送注册验证码。
 QJsonObject makeSendCodeRequest(const QString &email);
 
+// send_reset_code：发送重置密码验证码（未登录状态）。
+QJsonObject makeSendResetCodeRequest(const QString &email);
+
+// reset_password：邮箱验证码重置密码（未登录状态）。
+QJsonObject makeResetPasswordRequest(
+    const QString &email,
+    const QString &code,
+    const QString &newPassword
+);
+
 // logout：退出登录，保留 TCP。
 QJsonObject makeLogoutRequest();
 

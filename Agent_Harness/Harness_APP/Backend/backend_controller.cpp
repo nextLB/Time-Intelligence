@@ -645,6 +645,52 @@ void BackendController::bindUi(const BackendUiRefs &refs)
         [this]() { onSendCodeClicked(); }
     );
 
+    // 忘记密码 / 重置密码弹窗
+    if (refs.forgotPasswordButton) {
+        QObject::connect(
+            refs.forgotPasswordButton,
+            &QPushButton::clicked,
+            this,
+            [this]() { onForgotPasswordClicked(); }
+        );
+    }
+
+    if (refs.resetSendCodeButton) {
+        QObject::connect(
+            refs.resetSendCodeButton,
+            &QPushButton::clicked,
+            this,
+            [this]() { onSendResetCodeClicked(); }
+        );
+    }
+
+    if (refs.resetSubmitButton) {
+        QObject::connect(
+            refs.resetSubmitButton,
+            &QPushButton::clicked,
+            this,
+            [this]() { onResetPasswordClicked(); }
+        );
+    }
+
+    if (refs.resetCancelButton) {
+        QObject::connect(
+            refs.resetCancelButton,
+            &QPushButton::clicked,
+            this,
+            [this]() { onResetPasswordCancelled(); }
+        );
+    }
+
+    if (refs.resetPasswordDialog) {
+        QObject::connect(
+            refs.resetPasswordDialog,
+            &QDialog::rejected,
+            this,
+            [this]() { onResetPasswordCancelled(); }
+        );
+    }
+
     // 已保存账号：选择后填充表单，删除按钮清除本地记忆。
     if (refs.savedAccountCombo) {
         QObject::connect(
@@ -1335,6 +1381,224 @@ void BackendController::onSendCodeClicked()
 }
 
 
+void BackendController::onForgotPasswordClicked()
+{
+    if (m_state.loggedIn ||
+        m_state.authBusy ||
+        m_state.resetBusy ||
+        !m_ui.resetPasswordDialog) {
+
+        return;
+    }
+
+    if (m_ui.resetEmailInput) {
+        m_ui.resetEmailInput->clear();
+
+        // 登录框里已经填了邮箱时直接带入，减少重复输入。
+        if (m_ui.loginAccountInput &&
+            m_ui.loginAccountInput->text().contains(
+                QStringLiteral("@")
+            )) {
+
+            m_ui.resetEmailInput->setText(
+                m_ui.loginAccountInput->text().trimmed()
+            );
+        }
+    }
+
+    if (m_ui.resetCodeInput) {
+        m_ui.resetCodeInput->clear();
+    }
+
+    if (m_ui.resetNewPasswordInput) {
+        m_ui.resetNewPasswordInput->clear();
+    }
+
+    if (m_ui.resetConfirmPasswordInput) {
+        m_ui.resetConfirmPasswordInput->clear();
+    }
+
+    if (m_ui.resetStatusLabel) {
+        m_ui.resetStatusLabel->clear();
+    }
+
+    setResetControlsEnabled(m_ui, m_state);
+
+    m_ui.resetPasswordDialog->show();
+    m_ui.resetPasswordDialog->raise();
+    m_ui.resetPasswordDialog->activateWindow();
+
+    if (m_ui.resetEmailInput) {
+        m_ui.resetEmailInput->setFocus();
+        m_ui.resetEmailInput->setCursorPosition(
+            m_ui.resetEmailInput->text().size()
+        );
+    }
+}
+
+
+void BackendController::onSendResetCodeClicked()
+{
+    if (m_state.resetBusy) {
+        return;
+    }
+
+    const QString email = m_ui.resetEmailInput
+        ? m_ui.resetEmailInput->text().trimmed()
+        : QString();
+
+    if (email.isEmpty()) {
+        if (m_ui.resetStatusLabel) {
+            m_ui.resetStatusLabel->setText("请先填写注册邮箱");
+        }
+
+        if (m_ui.resetEmailInput) {
+            m_ui.resetEmailInput->setFocus();
+        }
+        return;
+    }
+
+    if (m_ui.resetStatusLabel) {
+        m_ui.resetStatusLabel->setText("正在发送验证码...");
+    }
+
+    sendResetRequest(makeSendResetCodeRequest(email));
+}
+
+
+void BackendController::onResetPasswordClicked()
+{
+    if (m_state.resetBusy) {
+        return;
+    }
+
+    const QString email = m_ui.resetEmailInput
+        ? m_ui.resetEmailInput->text().trimmed()
+        : QString();
+    const QString code = m_ui.resetCodeInput
+        ? m_ui.resetCodeInput->text().trimmed()
+        : QString();
+    const QString newPassword = m_ui.resetNewPasswordInput
+        ? m_ui.resetNewPasswordInput->text()
+        : QString();
+    const QString confirmPassword = m_ui.resetConfirmPasswordInput
+        ? m_ui.resetConfirmPasswordInput->text()
+        : QString();
+
+    if (email.isEmpty()) {
+        if (m_ui.resetStatusLabel) {
+            m_ui.resetStatusLabel->setText("请先填写注册邮箱");
+        }
+
+        if (m_ui.resetEmailInput) {
+            m_ui.resetEmailInput->setFocus();
+        }
+        return;
+    }
+
+    if (code.isEmpty()) {
+        if (m_ui.resetStatusLabel) {
+            m_ui.resetStatusLabel->setText("请输入邮箱验证码");
+        }
+
+        if (m_ui.resetCodeInput) {
+            m_ui.resetCodeInput->setFocus();
+        }
+        return;
+    }
+
+    if (newPassword.size() < 8 || newPassword.size() > 128) {
+        if (m_ui.resetStatusLabel) {
+            m_ui.resetStatusLabel->setText(
+                "新密码长度需为 8~128 个字符"
+            );
+        }
+
+        if (m_ui.resetNewPasswordInput) {
+            m_ui.resetNewPasswordInput->setFocus();
+        }
+        return;
+    }
+
+    if (newPassword != confirmPassword) {
+        if (m_ui.resetStatusLabel) {
+            m_ui.resetStatusLabel->setText(
+                "两次输入的新密码不一致"
+            );
+        }
+
+        if (m_ui.resetConfirmPasswordInput) {
+            m_ui.resetConfirmPasswordInput->setFocus();
+        }
+        return;
+    }
+
+    if (m_ui.resetStatusLabel) {
+        m_ui.resetStatusLabel->setText("正在重置密码...");
+    }
+
+    sendResetRequest(
+        makeResetPasswordRequest(email, code, newPassword)
+    );
+}
+
+
+void BackendController::sendResetRequest(const QJsonObject &request)
+{
+    m_state.resetBusy = true;
+    setResetControlsEnabled(m_ui, m_state);
+
+    if (m_transport.isConnected()) {
+        sendRequest(request);
+        return;
+    }
+
+    // 未连接：暂存请求，建连成功后由 onTransportConnected 补发。
+    m_pendingResetRequest = request;
+    m_socketFailureNotified = false;
+
+    if (m_ui.resetStatusLabel) {
+        m_ui.resetStatusLabel->setText("正在连接服务器...");
+    }
+
+    if (m_transport.socketState() == QAbstractSocket::UnconnectedState) {
+        m_transport.connectToHost();
+    }
+}
+
+
+void BackendController::onResetPasswordCancelled()
+{
+    if (m_state.resetBusy) {
+        return;
+    }
+
+    if (m_ui.resetPasswordDialog) {
+        m_ui.resetPasswordDialog->hide();
+    }
+
+    if (m_ui.resetEmailInput) {
+        m_ui.resetEmailInput->clear();
+    }
+
+    if (m_ui.resetCodeInput) {
+        m_ui.resetCodeInput->clear();
+    }
+
+    if (m_ui.resetNewPasswordInput) {
+        m_ui.resetNewPasswordInput->clear();
+    }
+
+    if (m_ui.resetConfirmPasswordInput) {
+        m_ui.resetConfirmPasswordInput->clear();
+    }
+
+    if (m_ui.resetStatusLabel) {
+        m_ui.resetStatusLabel->clear();
+    }
+}
+
+
 void BackendController::sendAuthRequest(
     const QJsonObject &request
 )
@@ -2021,6 +2285,15 @@ void BackendController::onTransportConnected()
         return;
     }
 
+    if (!m_pendingResetRequest.isEmpty()) {
+        const QJsonObject request = m_pendingResetRequest;
+
+        m_pendingResetRequest = QJsonObject();
+
+        sendRequest(request);
+        return;
+    }
+
     if (!m_state.loggedIn) {
         m_state.authBusy = false;
 
@@ -2119,6 +2392,14 @@ void BackendController::onJsonLineReceived(
     } else if (eventType == "password_changed") {
         syncSavedAccountAfterPasswordChange();
 
+    } else if (eventType == "password_reset") {
+        // 本地账号簿里如果还存着旧密码，先清掉，避免下次自动填充错误密码。
+        const QString email = event.value("email").toString();
+
+        if (!email.isEmpty()) {
+            m_savedAccounts.clearPasswordByEmail(email);
+        }
+
     } else if (eventType == "connected") {
         // 客户端请求继续某条历史对话，但服务端回落到新会话时，
         // 清空旧的历史渲染，避免界面和模型会话不一致。
@@ -2182,6 +2463,7 @@ void BackendController::onTransportDisconnected()
     abortFileUpload("连接已断开", false);
 
     m_pendingAuthRequest = QJsonObject();
+    m_pendingResetRequest = QJsonObject();
     m_pendingCredential = PendingCredential();
     m_pendingNewPassword.clear();
     m_hasPendingNewPassword = false;
@@ -2228,6 +2510,7 @@ void BackendController::onTransportError(const QString &message)
     abortFileUpload("连接已断开", false);
 
     m_pendingAuthRequest = QJsonObject();
+    m_pendingResetRequest = QJsonObject();
     m_pendingCredential = PendingCredential();
     m_pendingNewPassword.clear();
     m_hasPendingNewPassword = false;

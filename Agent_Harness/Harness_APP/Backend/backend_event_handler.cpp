@@ -191,6 +191,47 @@ void setAuthControlsEnabled(
     if (ui.rememberPasswordCheck) {
         ui.rememberPasswordCheck->setEnabled(enabled);
     }
+
+    if (ui.forgotPasswordButton) {
+        ui.forgotPasswordButton->setEnabled(enabled);
+    }
+}
+
+
+void setResetControlsEnabled(
+    const BackendUiRefs &ui,
+    const BackendState &state
+)
+{
+    const bool enabled = !state.resetBusy;
+
+    if (ui.resetEmailInput) {
+        ui.resetEmailInput->setEnabled(enabled);
+    }
+
+    if (ui.resetCodeInput) {
+        ui.resetCodeInput->setEnabled(enabled);
+    }
+
+    if (ui.resetSendCodeButton) {
+        ui.resetSendCodeButton->setEnabled(enabled);
+    }
+
+    if (ui.resetNewPasswordInput) {
+        ui.resetNewPasswordInput->setEnabled(enabled);
+    }
+
+    if (ui.resetConfirmPasswordInput) {
+        ui.resetConfirmPasswordInput->setEnabled(enabled);
+    }
+
+    if (ui.resetSubmitButton) {
+        ui.resetSubmitButton->setEnabled(enabled);
+    }
+
+    if (ui.resetCancelButton) {
+        ui.resetCancelButton->setEnabled(enabled);
+    }
 }
 
 
@@ -334,6 +375,7 @@ void setBackendUiUnauthenticated(
     state.accountEmail.clear();
     state.accountUsername.clear();
     state.authBusy = false;
+    state.resetBusy = false;
     state.accountBusy = false;
 
     // UI-only：退出登录/断线时清空展示记录并收起连接弹窗。
@@ -384,9 +426,34 @@ void setBackendUiUnauthenticated(
         ui.profileStatusLabel->clear();
     }
 
+    if (ui.resetPasswordDialog) {
+        ui.resetPasswordDialog->hide();
+    }
+
+    if (ui.resetEmailInput) {
+        ui.resetEmailInput->clear();
+    }
+
+    if (ui.resetCodeInput) {
+        ui.resetCodeInput->clear();
+    }
+
+    if (ui.resetNewPasswordInput) {
+        ui.resetNewPasswordInput->clear();
+    }
+
+    if (ui.resetConfirmPasswordInput) {
+        ui.resetConfirmPasswordInput->clear();
+    }
+
+    if (ui.resetStatusLabel) {
+        ui.resetStatusLabel->clear();
+    }
+
     setAccountLabel(ui, state);
     showAuthPage(ui);
     setAuthControlsEnabled(ui, state);
+    setResetControlsEnabled(ui, state);
     setAccountControlsEnabled(ui, state);
     setHistoryControlsEnabled(ui, state);
 }
@@ -584,6 +651,90 @@ void handleBackendEvent(
             ui,
             "错误：" + event.value("message").toString()
         );
+    }
+
+    // --------------------------------------------------------
+    // 0.2 忘记密码 / 重置密码
+    // --------------------------------------------------------
+
+    else if (eventType == "reset_code_sent") {
+        state.resetBusy = false;
+        setResetControlsEnabled(ui, state);
+
+        const int expiresIn =
+            event.value("expires_in").toInt(300);
+        const int minutes = (expiresIn + 59) / 60;
+
+        if (ui.resetStatusLabel) {
+            ui.resetStatusLabel->setText(
+                QString("验证码已发送，%1 分钟内有效")
+                    .arg(minutes)
+            );
+        }
+
+        if (ui.resetCodeInput) {
+            ui.resetCodeInput->setFocus();
+        }
+    }
+
+    else if (eventType == "reset_error") {
+        state.resetBusy = false;
+        setResetControlsEnabled(ui, state);
+
+        if (ui.resetStatusLabel) {
+            ui.resetStatusLabel->setText(
+                "错误：" + event.value("message").toString()
+            );
+        }
+    }
+
+    else if (eventType == "password_reset") {
+        state.resetBusy = false;
+        setResetControlsEnabled(ui, state);
+
+        const QString email =
+            event.value("email").toString();
+        const QString message = event.value("message").toString(
+            "密码已重置，请使用新密码登录"
+        );
+
+        if (ui.resetPasswordDialog) {
+            ui.resetPasswordDialog->hide();
+        }
+
+        if (ui.resetEmailInput) {
+            ui.resetEmailInput->clear();
+        }
+
+        if (ui.resetCodeInput) {
+            ui.resetCodeInput->clear();
+        }
+
+        if (ui.resetNewPasswordInput) {
+            ui.resetNewPasswordInput->clear();
+        }
+
+        if (ui.resetConfirmPasswordInput) {
+            ui.resetConfirmPasswordInput->clear();
+        }
+
+        if (ui.resetStatusLabel) {
+            ui.resetStatusLabel->clear();
+        }
+
+        if (ui.loginAccountInput && !email.isEmpty()) {
+            ui.loginAccountInput->setText(email);
+        }
+
+        if (ui.loginPasswordInput) {
+            ui.loginPasswordInput->clear();
+        }
+
+        setAuthStatus(ui, message);
+
+        if (ui.loginPasswordInput) {
+            ui.loginPasswordInput->setFocus();
+        }
     }
 
     else if (eventType == "profile_updated") {

@@ -407,7 +407,11 @@ static QString buildStyleSheet(const ThemeColors &c)
         QLineEdit#registerPasswordInput,
         QLineEdit#profileUsernameInput,
         QLineEdit#profileOldPasswordInput,
-        QLineEdit#profileNewPasswordInput {
+        QLineEdit#profileNewPasswordInput,
+        QLineEdit#resetEmailInput,
+        QLineEdit#resetCodeInput,
+        QLineEdit#resetNewPasswordInput,
+        QLineEdit#resetConfirmPasswordInput {
             color: {{textSoft}};
             background-color: {{inputBg}};
             border: 1px solid {{border}};
@@ -420,7 +424,8 @@ static QString buildStyleSheet(const ThemeColors &c)
         QPushButton#loginButton,
         QPushButton#registerButton,
         QPushButton#profileSaveButton,
-        QPushButton#profileChangePasswordButton {
+        QPushButton#profileChangePasswordButton,
+        QPushButton#resetSubmitButton {
             color: {{textOnAccent}};
             background-color: {{accent}};
             border: none;
@@ -432,20 +437,24 @@ static QString buildStyleSheet(const ThemeColors &c)
         QPushButton#loginButton:hover,
         QPushButton#registerButton:hover,
         QPushButton#profileSaveButton:hover,
-        QPushButton#profileChangePasswordButton:hover {
+        QPushButton#profileChangePasswordButton:hover,
+        QPushButton#resetSubmitButton:hover {
             background-color: {{accentHover}};
         }
 
         QPushButton#loginButton:disabled,
         QPushButton#registerButton:disabled,
         QPushButton#profileSaveButton:disabled,
-        QPushButton#profileChangePasswordButton:disabled {
+        QPushButton#profileChangePasswordButton:disabled,
+        QPushButton#resetSubmitButton:disabled {
             color: {{textMuted}};
             background-color: {{borderSoft}};
         }
 
         QPushButton#sendCodeButton,
-        QPushButton#profileCloseButton {
+        QPushButton#profileCloseButton,
+        QPushButton#resetSendCodeButton,
+        QPushButton#resetCancelButton {
             color: {{textSoft}};
             background-color: {{surfaceAlt}};
             border: 1px solid {{border}};
@@ -454,14 +463,34 @@ static QString buildStyleSheet(const ThemeColors &c)
         }
 
         QPushButton#sendCodeButton:hover,
-        QPushButton#profileCloseButton:hover {
+        QPushButton#profileCloseButton:hover,
+        QPushButton#resetSendCodeButton:hover,
+        QPushButton#resetCancelButton:hover {
             background-color: {{borderSoft}};
         }
 
         QPushButton#sendCodeButton:disabled,
-        QPushButton#profileCloseButton:disabled {
+        QPushButton#profileCloseButton:disabled,
+        QPushButton#resetSendCodeButton:disabled,
+        QPushButton#resetCancelButton:disabled {
             color: {{textMuted}};
             background-color: {{surfaceAlt}};
+        }
+
+        QPushButton#forgotPasswordButton {
+            color: {{accent}};
+            background-color: transparent;
+            border: none;
+            padding: 2px 0;
+            font-size: 12px;
+        }
+
+        QPushButton#forgotPasswordButton:hover {
+            color: {{accentHover}};
+        }
+
+        QPushButton#forgotPasswordButton:disabled {
+            color: {{textMuted}};
         }
 
         /* ---------- 已保存账号 ---------- */
@@ -546,18 +575,21 @@ static QString buildStyleSheet(const ThemeColors &c)
             font-size: 12px;
         }
 
-        QDialog#profileDialog {
+        QDialog#profileDialog,
+        QDialog#resetPasswordDialog {
             background-color: {{windowBg}};
         }
 
-        QLabel#profileTitleLabel {
+        QLabel#profileTitleLabel,
+        QLabel#resetTitleLabel {
             color: {{text}};
             background-color: transparent;
             font-size: 16px;
             font-weight: 600;
         }
 
-        QLabel#profileInfoLabel {
+        QLabel#profileInfoLabel,
+        QLabel#resetHintLabel {
             color: {{textMuted}};
             background-color: transparent;
             font-size: 12px;
@@ -570,7 +602,8 @@ static QString buildStyleSheet(const ThemeColors &c)
             font-weight: 600;
         }
 
-        QLabel#profileStatusLabel {
+        QLabel#profileStatusLabel,
+        QLabel#resetStatusLabel {
             color: {{textMuted}};
             background-color: transparent;
             font-size: 12px;

@@ -157,6 +157,15 @@ private:
     void onRegisterClicked();
     void onSendCodeClicked();
 
+    // ---------------- 忘记密码 / 重置密码 ----------------
+    void onForgotPasswordClicked();
+    void onSendResetCodeClicked();
+    void onResetPasswordClicked();
+    void onResetPasswordCancelled();
+
+    // 重置密码请求统一入口：未连接时先建连并暂存请求。
+    void sendResetRequest(const QJsonObject &request);
+
     // 认证请求统一入口：未连接时先建连并暂存请求。
     void sendAuthRequest(const QJsonObject &request);
 
@@ -293,6 +302,7 @@ private:
     bool m_socketFailureNotified = false;   // 避免 error + disconnected 重复提示
     bool m_imeComposing = false;            // 中文输入法是否正在预编辑
     QJsonObject m_pendingAuthRequest;       // 未连接时暂存的认证请求
+    QJsonObject m_pendingResetRequest;      // 未连接时暂存的重置密码请求
     QString m_lastKeyDir;                   // 上次选择 sk-key 文件的目录
 
     SavedAccountStore m_savedAccounts;      // 本地账号簿

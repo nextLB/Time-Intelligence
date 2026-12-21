@@ -480,6 +480,52 @@ bool SavedAccountStore::updatePassword(
 }
 
 
+bool SavedAccountStore::clearPasswordByEmail(const QString &email)
+{
+    const QString target = email.trimmed();
+
+    if (target.isEmpty()) {
+        return false;
+    }
+
+    QSettings settings;
+    bool changed = false;
+
+    settings.beginGroup(QString::fromLatin1(kAccountsGroup));
+
+    const QStringList groups = settings.childGroups();
+
+    for (const QString &group : groups) {
+        bool ok = false;
+        const int accountId = group.toInt(&ok);
+
+        if (!ok || accountId <= 0) {
+            continue;
+        }
+
+        settings.beginGroup(group);
+
+        const QString savedEmail =
+            settings.value("email").toString().trimmed();
+
+        if (savedEmail.compare(target, Qt::CaseInsensitive) == 0) {
+            settings.remove(kPasswordKey);
+            changed = true;
+        }
+
+        settings.endGroup();
+    }
+
+    settings.endGroup();
+
+    if (changed) {
+        settings.sync();
+    }
+
+    return changed;
+}
+
+
 void SavedAccountStore::updateIdentity(
     int accountId,
     const QString &username,

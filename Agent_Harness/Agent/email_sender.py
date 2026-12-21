@@ -51,6 +51,7 @@ class EmailSender:
         to_email: str,
         code: str,
         ttl_seconds: int,
+        purpose: str = "register",
     ) -> None:
         """发送验证码邮件；失败时抛出 EmailSendError。"""
         if not self.configured:
@@ -61,13 +62,23 @@ class EmailSender:
         message = EmailMessage()
         message["From"] = self.from_addr
         message["To"] = to_email
-        message["Subject"] = f"{PRODUCT_NAME} 注册验证码"
-        message.set_content(
-            "你好：\n\n"
-            f"你的注册验证码是：{code}\n\n"
-            f"验证码 {minutes} 分钟内有效，请勿泄露给他人。\n"
-            "如果这不是你的操作，请忽略本邮件。\n"
-        )
+
+        if purpose == "reset_password":
+            message["Subject"] = f"{PRODUCT_NAME} 重置密码验证码"
+            message.set_content(
+                "你好：\n\n"
+                f"你正在重置 {PRODUCT_NAME} 账号密码，验证码是：{code}\n\n"
+                f"验证码 {minutes} 分钟内有效，请勿泄露给他人。\n"
+                "如果这不是你的操作，请忽略本邮件，你的密码不会被修改。\n"
+            )
+        else:
+            message["Subject"] = f"{PRODUCT_NAME} 注册验证码"
+            message.set_content(
+                "你好：\n\n"
+                f"你的注册验证码是：{code}\n\n"
+                f"验证码 {minutes} 分钟内有效，请勿泄露给他人。\n"
+                "如果这不是你的操作，请忽略本邮件。\n"
+            )
 
         try:
             if self.use_ssl:

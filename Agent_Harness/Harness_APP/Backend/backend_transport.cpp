@@ -142,6 +142,34 @@ QJsonObject makeSendCodeRequest(const QString &email)
 }
 
 
+QJsonObject makeSendResetCodeRequest(const QString &email)
+{
+    QJsonObject request;
+
+    request.insert("type", "send_reset_code");
+    request.insert("email", email);
+
+    return request;
+}
+
+
+QJsonObject makeResetPasswordRequest(
+    const QString &email,
+    const QString &code,
+    const QString &newPassword
+)
+{
+    QJsonObject request;
+
+    request.insert("type", "reset_password");
+    request.insert("email", email);
+    request.insert("code", code);
+    request.insert("new_password", newPassword);
+
+    return request;
+}
+
+
 QJsonObject makeLogoutRequest()
 {
     QJsonObject request;

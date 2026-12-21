@@ -23,6 +23,7 @@ logger = logging.getLogger("agent_engine")
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 _CODE_PURPOSE_REGISTER = "register"
+_CODE_PURPOSE_RESET_PASSWORD = "reset_password"
 
 
 class AuthError(Exception):
@@ -68,29 +69,11 @@ class AuthService:
             raise AuthError("该邮箱已注册")
 
         now = int(time.time())
-
-        last_created_at = self.store.get_last_code_created_at(
+        self._ensure_can_send_code(
             email,
             _CODE_PURPOSE_REGISTER,
+            now,
         )
-
-        if last_created_at is not None:
-            elapsed = now - last_created_at
-
-            if elapsed < self.code_resend_seconds:
-                wait_seconds = self.code_resend_seconds - elapsed
-                raise AuthError(
-                    f"请 {wait_seconds} 秒后再发送验证码"
-                )
-
-        recent_count = self.store.count_codes_since(
-            email,
-            _CODE_PURPOSE_REGISTER,
-            now - 3600,
-        )
-
-        if recent_count >= self.code_hourly_limit:
-            raise AuthError("验证码发送次数过多，请稍后再试")
 
         code = f"{secrets.randbelow(1_000_000):06d}"
         code_hash = hash_code(code, self.code_pepper)
@@ -122,6 +105,175 @@ class AuthService:
         logger.info("注册验证码已生成并发送")
 
         return self.code_ttl_seconds
+
+    # --------------------------------------------------------
+    # 忘记密码 / 重置密码
+    # --------------------------------------------------------
+
+    def _ensure_can_send_code(
+        self,
+        email: str,
+        purpose: str,
+        now: int,
+    ) -> None:
+        """检查验证码重发冷却与每小时发送上限。"""
+        last_created_at = self.store.get_last_code_created_at(
+            email,
+            purpose,
+        )
+
+        if last_created_at is not None:
+            elapsed = now - last_created_at
+
+            if elapsed < self.code_resend_seconds:
+                wait_seconds = self.code_resend_seconds - elapsed
+                raise AuthError(
+                    f"请 {wait_seconds} 秒后再发送验证码"
+                )
+
+        recent_count = self.store.count_codes_since(
+            email,
+            purpose,
+            now - 3600,
+        )
+
+        if recent_count >= self.code_hourly_limit:
+            raise AuthError("验证码发送次数过多，请稍后再试")
+
+    def send_reset_code(self, email: str) -> int:
+        """发送重置密码验证码，返回有效期秒数。
+
+        邮箱未注册时不发送邮件，但仍返回与成功相同的有效期，
+        避免向客户端暴露该邮箱是否已注册。
+        """
+        email = self._normalize_email(email)
+
+        if not self._is_valid_email(email):
+            raise AuthError("邮箱格式不正确")
+
+        if not self.sender.configured:
+            raise AuthError("邮件服务未配置，请检查 .env")
+
+        now = int(time.time())
+        self._ensure_can_send_code(
+            email,
+            _CODE_PURPOSE_RESET_PASSWORD,
+            now,
+        )
+
+        if not self.store.find_account_by_email(email):
+            logger.info("重置密码验证码请求：邮箱未注册，已忽略发送")
+            return self.code_ttl_seconds
+
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        code_hash = hash_code(code, self.code_pepper)
+
+        self.store.invalidate_codes(
+            email,
+            _CODE_PURPOSE_RESET_PASSWORD,
+            now,
+        )
+
+        code_id = self.store.create_code(
+            email=email,
+            purpose=_CODE_PURPOSE_RESET_PASSWORD,
+            code_hash=code_hash,
+            expires_at=now + self.code_ttl_seconds,
+            created_at=now,
+        )
+
+        try:
+            self.sender.send_code(
+                to_email=email,
+                code=code,
+                ttl_seconds=self.code_ttl_seconds,
+                purpose=_CODE_PURPOSE_RESET_PASSWORD,
+            )
+        except EmailSendError as exc:
+            self.store.consume_code(code_id, now)
+            raise AuthError(str(exc)) from exc
+
+        logger.info("重置密码验证码已生成并发送")
+
+        return self.code_ttl_seconds
+
+    def reset_password(
+        self,
+        email: str,
+        code: str,
+        new_password: str,
+    ) -> None:
+        """校验重置密码验证码并更新账号密码。"""
+        email = self._normalize_email(email)
+        code = str(code or "").strip()
+
+        if not self._is_valid_email(email):
+            raise AuthError("邮箱格式不正确")
+
+        self._validate_password(new_password)
+
+        if not code:
+            raise AuthError("请输入验证码")
+
+        account = self.store.find_account_by_email(email)
+
+        if account is None:
+            # 不暴露邮箱是否注册，与验证码错误保持相同提示。
+            raise AuthError("验证码错误或已过期")
+
+        active = self.store.get_active_code(
+            email,
+            _CODE_PURPOSE_RESET_PASSWORD,
+        )
+
+        if active is None:
+            raise AuthError("验证码错误或已过期")
+
+        now = int(time.time())
+
+        if int(active["expires_at"]) <= now:
+            self.store.consume_code(active["id"], now)
+            raise AuthError("验证码已过期，请重新获取")
+
+        if int(active["attempts"]) >= self.code_max_attempts:
+            self.store.consume_code(active["id"], now)
+            raise AuthError("验证码尝试次数过多，请重新获取")
+
+        input_hash = hash_code(code, self.code_pepper)
+
+        if not hmac.compare_digest(
+            active["code_hash"],
+            input_hash,
+        ):
+            attempts = self.store.increment_code_attempts(
+                active["id"]
+            )
+
+            if attempts >= self.code_max_attempts:
+                self.store.consume_code(active["id"], now)
+
+            raise AuthError("验证码错误或已过期")
+
+        self.store.consume_code(active["id"], now)
+        self.store.invalidate_codes(
+            email,
+            _CODE_PURPOSE_RESET_PASSWORD,
+            now,
+        )
+
+        password_hash, salt, iterations = hash_password(new_password)
+
+        self.store.update_password(
+            account["id"],
+            password_hash,
+            salt,
+            iterations,
+        )
+
+        logger.info(
+            "账号密码已通过邮箱验证码重置："
+            f"account_id={account['id']}"
+        )
 
     # --------------------------------------------------------
     # 注册

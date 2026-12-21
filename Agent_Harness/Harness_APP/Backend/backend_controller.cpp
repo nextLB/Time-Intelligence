@@ -920,7 +920,9 @@ bool BackendController::eventFilter(
         return QObject::eventFilter(watched, event);
     }
 
-    // 记录输入法预编辑状态，避免中文选词时回车误发送
+    // 记录输入法预编辑状态，避免中文选词时回车误发送；
+    // 预编辑期间字符还没写入 QTextDocument，Qt 仍会绘制 placeholder
+    // 并与预编辑文字重叠，这里临时清空，预编辑结束再恢复。
     if (event->type() == QEvent::InputMethod) {
         if (!isMessageInput) {
             return QObject::eventFilter(watched, event);
@@ -931,6 +933,49 @@ bool BackendController::eventFilter(
 
         m_imeComposing =
             !inputMethodEvent->preeditString().isEmpty();
+
+        if (m_ui.messageInput) {
+            if (m_imeComposing) {
+                if (!m_placeholderHiddenForIme &&
+                    !m_ui.messageInput->placeholderText().isEmpty()) {
+
+                    m_placeholderBackup =
+                        m_ui.messageInput->placeholderText();
+                    m_placeholderHiddenForIme = true;
+                    m_ui.messageInput->setPlaceholderText(
+                        QString()
+                    );
+                }
+            } else if (m_placeholderHiddenForIme) {
+                m_placeholderHiddenForIme = false;
+
+                if (m_ui.messageInput->placeholderText().isEmpty()) {
+                    m_ui.messageInput->setPlaceholderText(
+                        m_placeholderBackup
+                    );
+                }
+            }
+        }
+
+        return QObject::eventFilter(watched, event);
+    }
+
+    // 预编辑过程中焦点离开时，也恢复 placeholder，
+    // 避免提示文字一直处于被清空的状态。
+    if (event->type() == QEvent::FocusOut &&
+        (isMessageInput || isMessageViewport)) {
+
+        m_imeComposing = false;
+
+        if (m_placeholderHiddenForIme && m_ui.messageInput) {
+            m_placeholderHiddenForIme = false;
+
+            if (m_ui.messageInput->placeholderText().isEmpty()) {
+                m_ui.messageInput->setPlaceholderText(
+                    m_placeholderBackup
+                );
+            }
+        }
 
         return QObject::eventFilter(watched, event);
     }

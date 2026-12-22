@@ -31,6 +31,7 @@ from typing import Any, Callable
 import dingtalk_stream
 from dingtalk_stream import AckMessage
 
+from ding_talk_class.dingtalk_oauth import get_bound_identity, list_bound_identities
 from config import (
     DATASETS_ROOT,
     DINGTALK_CLIENT_ID,
@@ -271,6 +272,11 @@ class ApprovalEventStore:
         with self._lock:
             try:
                 self._conn.execute(
+                    "UPDATE approval_monitor_targets SET enabled=0 "
+                    "WHERE account_id=? AND dingtalk_user_id<>? AND enabled=1",
+                    (account, uid),
+                )
+                self._conn.execute(
                     """
                     INSERT INTO approval_monitor_targets (
                         account_id, dingtalk_user_id, user_name,
@@ -341,7 +347,12 @@ class ApprovalEventStore:
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
 
-        return [_row_to_target(row) for row in rows]
+        bindings = list_bound_identities()
+        return [
+            _row_to_target(row) for row in rows
+            if row["account_id"] > 0 and row["dingtalk_user_id"]
+            and bindings.get(row["account_id"], {}).get("dingtalk_user_id") == row["dingtalk_user_id"]
+        ]
 
     def enabled_target_ids(self) -> set[str]:
         return {
@@ -519,7 +530,10 @@ class ApprovalEventStore:
         limit: int = 20,
         since: float | None = None,
     ) -> list[dict[str, Any]]:
-        """查询某个 App 账号映射的所有钉钉账号事件（包含历史映射）。"""
+        """仅查询当前绑定身份的事件。"""
+        staff_id = _bound_user(account_id, staff_id)
+        if not staff_id:
+            return []
         try:
             limit = int(limit)
         except (TypeError, ValueError):
@@ -776,6 +790,7 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
         target_names=None,
         detail_fetcher: Callable[[str], Any] | None = None,
         print_raw_event: bool = PRINT_RAW_EVENT,
+        event_listener: Callable[[dict[str, Any]], None] | None = None,
     ):
         super().__init__()
 
@@ -805,6 +820,7 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
 
         self.detail_fetcher = detail_fetcher or fetch_instance_detail
         self.print_raw_event = bool(print_raw_event)
+        self.event_listener = event_listener
 
         # 每个钉钉 userId 维护自己的待处理任务集合，与原脚本单用户语义一致，
         # 同时避免多个账号的 taskId 互相干扰。
@@ -867,6 +883,16 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
 
         next_all[staff_id] = staff_tasks
         return next_all, None, len(staff_tasks)
+
+    def _emit_event_listener(self, record: dict[str, Any]) -> None:
+        """通知已写入事件库后，把精简记录交给通知模块。"""
+        if self.event_listener is None:
+            return
+
+        try:
+            self.event_listener(record)
+        except Exception:
+            logger.exception("执行审批事件通知回调失败")
 
     async def process(self, event) -> tuple[int, str]:
         """Stream SDK 收到事件后调用；处理过程不抛异常，避免重复推送。"""
@@ -954,6 +980,21 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
                     self.print_raw_event,
                 )
             )
+
+            self._emit_event_listener({
+                "event_id": event_id,
+                "staff_id": staff_id,
+                "change_type": change_type,
+                "change_label": change_type_label(
+                    change_type,
+                    is_new_task,
+                ),
+                "process_instance_id": process_instance_id,
+                "task_id": task_id,
+                "title": str(data.get("title") or ""),
+                "is_new_task": is_new_task,
+                "received_at": received_at,
+            })
 
             if process_instance_id:
                 detail_task = asyncio.create_task(
@@ -1044,6 +1085,7 @@ class ApprovalMonitorService:
         client_id: str | None = None,
         client_secret: str | None = None,
         print_raw_event: bool = PRINT_RAW_EVENT,
+        event_listener: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.store = store
         self.client_id = str(
@@ -1055,6 +1097,7 @@ class ApprovalMonitorService:
             else client_secret
         ).strip()
         self.print_raw_event = bool(print_raw_event)
+        self.event_listener = event_listener
 
         self._thread: threading.Thread | None = None
         self._handler: ApprovalMonitorEventHandler | None = None
@@ -1088,6 +1131,7 @@ class ApprovalMonitorService:
                 self.store.enabled_target_ids,
                 self.store.enabled_target_names,
                 print_raw_event=self.print_raw_event,
+                event_listener=self.event_listener,
             )
             self._handler = handler
 
@@ -1174,14 +1218,58 @@ def get_event_store() -> ApprovalEventStore:
         return _store
 
 
+def _dispatch_approval_event_notification(record: dict[str, Any]) -> None:
+    """把新保存的审批事件交给通知模块（延迟导入避免循环依赖）。"""
+    from ding_talk_class import ding_talk_approval_notifier
+
+    ding_talk_approval_notifier.notify_approval_event(record)
+
+
 def _get_or_create_service(store: ApprovalEventStore) -> ApprovalMonitorService:
     global _service
 
     with _service_lock:
         if _service is None:
-            _service = ApprovalMonitorService(store)
+            _service = ApprovalMonitorService(
+                store,
+                event_listener=_dispatch_approval_event_notification,
+            )
 
         return _service
+
+
+def _bound_user(account_id, requested=""):
+    if int(account_id or 0) <= 0:
+        return ""
+    binding = get_bound_identity(int(account_id)) or {}
+    uid = str(binding.get("dingtalk_user_id") or "").strip()
+    requested = str(requested or "").strip()
+    return uid if not requested or requested == uid else ""
+
+
+def _account_status(store, account, uid):
+    targets = store.list_targets(enabled_only=True, account_id=account)
+    service = _service
+    handler = service._handler if service else None
+    return {
+        "running": bool(targets and service and service.is_running),
+        "targets": targets,
+        "targetCount": len(targets),
+        "activeTaskCount": handler.active_task_count(uid) if targets and handler else 0,
+        "lastError": service._last_error if targets and service else "",
+    }
+
+
+def restore_approval_monitor(session):
+    from ding_talk_class.ding_talk_approval_notifier import register_session
+    account = session.account_id
+    uid = _bound_user(account)
+    if not uid:
+        return
+    register_session(session)
+    store = get_event_store()
+    if uid in {t["userId"] for t in store.list_targets(enabled_only=True, account_id=account)}:
+        _get_or_create_service(store).start()
 
 
 def start_approval_monitor(
@@ -1190,17 +1278,9 @@ def start_approval_monitor(
     user_name: str = "",
 ) -> dict[str, Any]:
     """登记 App 账号与钉钉 userId 的映射，并确保后台监控运行。"""
-    uid = str(user_id or "").strip()
-
+    uid = _bound_user(account_id, user_id)
     if not uid:
-        return {
-            "success": False,
-            "need_user_id": True,
-            "message": (
-                "请先向用户询问钉钉 userId（不是手机号，也不是姓名），"
-                "拿到后再调用本工具。"
-            ),
-        }
+        return {"success": False, "error": "只能监控当前登录绑定的钉钉账号，请检查登录绑定。"}
 
     if not DINGTALK_CLIENT_ID or not DINGTALK_CLIENT_SECRET:
         return {
@@ -1214,7 +1294,8 @@ def start_approval_monitor(
     store = get_event_store()
     account = max(0, int(account_id or 0))
 
-    store.upsert_target(account, uid, user_name)
+    binding = get_bound_identity(account) or {}
+    store.upsert_target(account, uid, binding.get("user_name") or uid)
     service = _get_or_create_service(store)
     was_running = service.is_running
 
@@ -1225,7 +1306,7 @@ def start_approval_monitor(
         "alreadyRunning": was_running,
         "accountId": account,
         "userId": uid,
-        "monitor": service.status(),
+        "monitor": _account_status(store, account, uid),
         "storage": str(store.db_path),
         "message": (
             "钉钉审批监控已在后台运行，监控目标已保存；"
@@ -1237,29 +1318,15 @@ def start_approval_monitor(
 
 def stop_approval_monitor(account_id: int, user_id: str = "") -> dict[str, Any]:
     """停止某个映射的后续采集，保留映射和历史数据。"""
-    uid = str(user_id or "").strip()
-
+    uid = _bound_user(account_id, user_id)
     if not uid:
-        return {
-            "success": False,
-            "error": "user_id 不能为空",
-        }
+        return {"success": False, "error": "只能监控当前登录绑定的钉钉账号，请检查登录绑定。"}
 
     store = get_event_store()
     account = max(0, int(account_id or 0))
     store.disable_target(account, uid)
 
-    if _service is not None:
-        monitor_status = _service.status()
-    else:
-        targets = store.list_targets(enabled_only=True)
-        monitor_status = {
-            "running": False,
-            "targets": targets,
-            "targetCount": len({item["userId"] for item in targets}),
-            "activeTaskCount": 0,
-            "lastError": "",
-        }
+    monitor_status = _account_status(store, account, uid)
 
     return {
         "success": True,
@@ -1418,17 +1485,9 @@ def list_approval_events(
             "error": "account_id、limit 和 hours 必须是整数",
         }
 
-    uid = str(user_id or "").strip()
-
-    if account == 0 and not uid:
-        return {
-            "success": False,
-            "need_user_id": True,
-            "message": (
-                "请先向用户询问钉钉 userId（不是手机号，也不是姓名），"
-                "拿到后再调用本工具。"
-            ),
-        }
+    uid = _bound_user(account_id, user_id)
+    if not uid:
+        return {"success": False, "error": "只能监控当前登录绑定的钉钉账号，请检查登录绑定。"}
 
     if limit_value <= 0:
         limit_value = 10
@@ -1447,19 +1506,9 @@ def list_approval_events(
     try:
         store = get_event_store()
 
-        if account > 0:
-            events = store.list_events_for_account(
-                account,
-                staff_id=uid,
-                limit=limit_value,
-                since=since,
-            )
-        else:
-            events = store.list_events(
-                staff_id=uid,
-                limit=limit_value,
-                since=since,
-            )
+        events = store.list_events_for_account(
+            account, staff_id=uid, limit=limit_value, since=since,
+        )
     except Exception as exc:
         logger.exception("查询钉钉审批事件失败")
         return {
@@ -1467,11 +1516,7 @@ def list_approval_events(
             "error": f"查询钉钉审批事件失败：{exc}",
         }
 
-    service = _service
-    staff_name = store.target_name(account, uid) if account > 0 else ""
-
-    if not staff_name and uid:
-        staff_name = store.enabled_target_names().get(uid, "")
+    staff_name = store.target_name(account, uid)
 
     items = [
         format_event_for_tool(
@@ -1482,17 +1527,7 @@ def list_approval_events(
         for event in events
     ]
 
-    monitor = (
-        service.status()
-        if service is not None
-        else {
-            "running": False,
-            "targets": store.list_targets(enabled_only=True),
-            "targetCount": 0,
-            "activeTaskCount": 0,
-            "lastError": "",
-        }
-    )
+    monitor = _account_status(store, account, uid)
 
     return {
         "success": True,

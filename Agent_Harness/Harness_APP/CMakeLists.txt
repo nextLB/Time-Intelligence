@@ -52,7 +52,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 不能再把 mingw_64 放进 CMAKE_PREFIX_PATH,
 # 否则可能误用主机版 Qt 导致架构混用。
 # ==================================================
-if(NOT ANDROID)
+if(WIN32 AND NOT ANDROID)
     list(PREPEND CMAKE_PREFIX_PATH
         "D:/Qt6/6.12.1/mingw_64"
     )
@@ -96,6 +96,10 @@ qt_add_executable(main
     Backend/backend_transport.h
     Backend/backend_event_handler.cpp
     Backend/backend_event_handler.h
+    Backend/backend_approval_notification.cpp
+    Backend/backend_approval_notification.h
+    Backend/backend_work_order.cpp
+    Backend/backend_work_order.h
     Backend/backend_renderer.cpp
     Backend/backend_renderer.h
     Backend/backend_controller.cpp

@@ -541,6 +541,53 @@ class AgentEngine:
                             account,
                         )
 
+                    elif request_type.startswith("work_order_"):
+                        try:
+                            # 客户端工单请求由协议层解析，创建、权限检查和状态变更交给工单服务。
+                            from monitor_class.work_order.work_order_protocol import (
+                                handle_work_order_request,
+                            )
+
+                            handle_work_order_request(
+                                request,
+                                account=account,
+                                send=lambda event: _send_event(conn, event),
+                            )
+                        except Exception:
+                            logger.exception("处理工单请求失败")
+                            _send_event(
+                                conn,
+                                {
+                                    "type": "work_order_error",
+                                    "request_type": request_type,
+                                    "success": False,
+                                    "message": "处理工单请求失败",
+                                },
+                            )
+
+                    elif request_type.startswith("dingtalk_auth_"):
+                        try:
+                            from ding_talk_class.dingtalk_oauth import (
+                                handle_dingtalk_auth_request,
+                            )
+
+                            handle_dingtalk_auth_request(
+                                request,
+                                account=account,
+                                send=lambda event: _send_event(conn, event),
+                            )
+                        except Exception:
+                            logger.exception("处理钉钉登录请求失败")
+                            _send_event(
+                                conn,
+                                {
+                                    "type": "dingtalk_auth_error",
+                                    "request_type": request_type,
+                                    "success": False,
+                                    "message": "处理钉钉登录请求失败",
+                                },
+                            )
+
                     elif request_type == "disconnect":
                         self._handle_disconnect(conn, session)
                         session = None
@@ -1194,14 +1241,8 @@ class AgentEngine:
         else:
             model = model.strip()
 
-        account = self._apply_connect_dingtalk_identity(
-            conn,
-            request,
-            account,
-        )
-
-        if account is None:
-            return None
+        # 钉钉身份只能通过 OAuth 登录绑定（dingtalk_oauth.db）获得；
+        # connect 请求里的手动钉钉 userId / 部门 ID 不再写入账号。
 
         user_id = None
 
@@ -1275,6 +1316,12 @@ class AgentEngine:
                 "dingtalk_dept_id": new_session.dingtalk_dept_id,
             },
         )
+
+        try:
+            from ding_talk_class.ding_talk_approval_monitor import restore_approval_monitor
+            restore_approval_monitor(new_session)
+        except Exception:
+            logger.exception("恢复钉钉审批监听失败")
 
         try:
             conversations = new_session.list_history()

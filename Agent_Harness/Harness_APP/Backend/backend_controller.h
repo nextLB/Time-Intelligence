@@ -43,6 +43,7 @@ class QListWidgetItem;
 class QMimeData;
 class QProgressBar;
 class QWidget;
+class WorkOrderDialog;
 
 
 // ============================================================
@@ -156,6 +157,11 @@ private:
     void onLoginClicked();
     void onRegisterClicked();
     void onSendCodeClicked();
+    void onDingTalkLoginClicked();
+    void pollDingTalkLoginStatus();
+    void updateDingTalkBindingLabel();
+    void requestDingTalkBinding();
+    void handleDingTalkAuthEvent(const QJsonObject &event);
 
     // ---------------- 忘记密码 / 重置密码 ----------------
     void onForgotPasswordClicked();
@@ -178,6 +184,7 @@ private:
 
     // ---------------- 历史会话动作 ----------------
     void onNewConversationClicked();
+    void onWorkOrderClicked();
     void onRefreshHistoryClicked();
     void onSaveConversationClicked();
     void onConversationSelected(QListWidgetItem *item);
@@ -329,8 +336,13 @@ private:
     };
 
     PendingExport m_pendingExport;
+    QString m_dingTalkAuthState;
+    QString m_dingTalkBoundUserId;
+    QString m_dingTalkBoundName;
+    QTimer m_dingTalkAuthPollTimer;
 
     LocalToolExecutor m_localTools;         // 客户端工具执行器
+    WorkOrderDialog *m_workOrderDialog = nullptr; // App 内工单窗口
 };
 
 #endif // BACKEND_CONTROLLER_H

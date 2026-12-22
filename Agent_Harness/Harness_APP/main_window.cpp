@@ -479,6 +479,13 @@ MainWindow::MainWindow(QWidget *parent)
 
     sidebarLayout->addWidget(newConversationButton);
 
+    // App 内工单入口
+    auto *workOrderButton = new QPushButton("工单", sidebar);
+    workOrderButton->setObjectName("workOrderButton");
+    workOrderButton->setFixedHeight(36);
+    workOrderButton->setCursor(Qt::PointingHandCursor);
+    sidebarLayout->addWidget(workOrderButton);
+
     // 历史标题 + 刷新 / 保存
     auto *historyHeaderRow = new QHBoxLayout();
 
@@ -1075,6 +1082,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui.uploadCancelButton = uploadCancelButton;
 
     m_ui.newConversationButton = newConversationButton;
+    m_ui.workOrderButton = workOrderButton;
     m_ui.refreshHistoryButton = refreshHistoryButton;
     m_ui.saveConversationButton = saveConversationButton;
     m_ui.currentConversationLabel = currentConversationLabel;
@@ -1292,10 +1300,31 @@ void MainWindow::buildConnectionDialog()
         )
     );
 
+    // 钉钉身份只能通过“钉钉登录绑定”获得，不再显示或允许填写手动默认值。
+    dingtalkHintLabel->hide();
+    dingtalkUserIdLabel->hide();
+    dingtalkUserIdInput->hide();
+    dingtalkDeptIdLabel->hide();
+    dingtalkDeptIdInput->hide();
+
     auto *closeButton = new QPushButton(
         "关闭",
         m_connectionDialog
     );
+
+    auto *dingtalkBindingLabel = new QLabel(
+        "钉钉账号：未绑定",
+        m_connectionDialog
+    );
+    dingtalkBindingLabel->setObjectName("dingtalkBindingLabel");
+
+    auto *dingtalkLoginButton = new QPushButton(
+        "通过钉钉登录绑定",
+        m_connectionDialog
+    );
+    dingtalkLoginButton->setObjectName("dingtalkLoginButton");
+    dingtalkLoginButton->setFixedHeight(32);
+    dingtalkLoginButton->setCursor(Qt::PointingHandCursor);
 
     closeButton->setObjectName("connectionCloseButton");
     closeButton->setFixedHeight(32);
@@ -1310,12 +1339,9 @@ void MainWindow::buildConnectionDialog()
     grid->addWidget(loadKeyButton, 1, 0);
     grid->addWidget(connectButton, 1, 1);
     grid->addWidget(disconnectButton, 1, 2);
-    grid->addWidget(dingtalkHintLabel, 2, 0, 1, 3);
-    grid->addWidget(dingtalkUserIdLabel, 3, 0);
-    grid->addWidget(dingtalkUserIdInput, 3, 1, 1, 2);
-    grid->addWidget(dingtalkDeptIdLabel, 4, 0);
-    grid->addWidget(dingtalkDeptIdInput, 4, 1, 1, 2);
-    grid->addWidget(connectionStatusLabel, 5, 0, 1, 3);
+    grid->addWidget(dingtalkBindingLabel, 2, 0, 1, 3);
+    grid->addWidget(dingtalkLoginButton, 3, 0, 1, 3);
+    grid->addWidget(connectionStatusLabel, 4, 0, 1, 3);
 
     layout->addWidget(titleLabel);
     layout->addLayout(grid);
@@ -1339,6 +1365,8 @@ void MainWindow::buildConnectionDialog()
     m_ui.disconnectButton = disconnectButton;
     m_ui.connectionStatusLabel = connectionStatusLabel;
     m_ui.connectionDialog = m_connectionDialog;
+    m_ui.dingtalkBindingLabel = dingtalkBindingLabel;
+    m_ui.dingtalkLoginButton = dingtalkLoginButton;
 }
 
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from tool_runtime import result_indicates_failure
+
 from langchain_core.tools import BaseTool
 
 
@@ -97,11 +99,14 @@ class ToolRegistry:
             result = tool.invoke(arguments or {})
         except Exception:
             logger.exception(
-                f"工具调用失败：{name} arguments={arguments}"
+                f"工具调用失败：{name}"
             )
             raise
 
-        logger.info(f"工具调用成功：{name} arguments={arguments}")
+        if result_indicates_failure(result):
+            logger.warning("工具业务失败：%s", name)
+        else:
+            logger.info("工具调用完成：%s", name)
         return result
 
     def call(self, name: str, **kwargs: Any) -> Any:

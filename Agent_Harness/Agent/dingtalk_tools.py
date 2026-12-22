@@ -1,7 +1,7 @@
 """钉钉 OA 审批工具（引擎侧）。
 
 复用 ding_talk_class/ding_talk_mcp_tools.py 中已有的 async 工具函数，
-不在引擎里重写钉钉 OpenAPI 调用逻辑。
+待审批只读查询由 monitor_class.tasks 统一处理，提交和执行审批继续使用原有接口。
 
 因为引擎的 ToolRegistry / LangGraph 工具节点是同步执行，
 这里用一条独立的后台事件循环线程桥接 async 调用：
@@ -30,8 +30,6 @@ from config import (
     DINGTALK_CLIENT_ID,
     DINGTALK_CLIENT_SECRET,
     DINGTALK_FORM_EXPORT_DIR,
-    DINGTALK_ORIGINATOR_USER_ID,
-    DINGTALK_PENDING_DAYS,
     DINGTALK_QUERY_TIMEOUT,
     DINGTALK_TIMEOUT,
 )
@@ -92,8 +90,8 @@ def _json_result(payload: dict) -> str:
 
 
 def _resolve_user_id(user_id: str) -> str:
-    """用户没传时回退到 config 里的默认钉钉 userId。"""
-    return str(user_id or "").strip() or DINGTALK_ORIGINATOR_USER_ID
+    """只接受显式传入的 userId；不再提供默认钉钉身份。"""
+    return str(user_id or "").strip()
 
 
 def _compact_form_values(values) -> list[dict]:
@@ -187,7 +185,7 @@ def dingtalk_submit_test_form_one(
       如果用户明确要求留空，可以用“（未填写）”占位，
       因为钉钉接口要求该字段非空。
     - originator_user_id：钉钉 userId（不是手机号，也不是姓名）。
-      留空时优先使用账号保存的钉钉身份；没有保存时使用系统默认；
+      留空时使用当前 OAuth 绑定身份，未绑定请先登录钉钉；
       两者都没有时，工具会返回 need_originator_user_id，请向用户索要。
     - dept_id：钉钉部门 ID。小于等于 0 时优先使用账号保存的部门，
       没有保存时使用系统配置的默认部门。
@@ -255,8 +253,7 @@ def dingtalk_submit_test_form_one(
             "success": False,
             "need_originator_user_id": True,
             "message": (
-                "请先向用户询问钉钉 userId（不是手机号，也不是姓名），"
-                "拿到后再调用本工具。"
+                "请先在连接设置中登录绑定钉钉。"
             ),
         })
 
@@ -348,157 +345,19 @@ def dingtalk_list_pending_approvals(
     user_id: str = "",
     process_codes: list[str] | None = None,
     days: int = 0,
+    limit: int = 20,
+    cursor: str = "",
 ) -> str:
-    """查询指定钉钉用户的待处理审批任务。
-
-    当用户说“看看我的待审批”“我有哪些待处理审批”
-    “查一下待审批的钉钉审批”等时调用本工具。
-
-    参数说明：
-    - user_id：钉钉 userId（不是手机号，也不是姓名）。
-      留空时优先使用账号保存的钉钉身份；没有保存时使用系统默认。
-    - process_codes：要查询的审批模板 processCode 列表。
-      留空时只查询“MCP联调测试一”模板。
-    - days：查询最近多少天的运行中审批，范围 1-120；
-      传 0 或留空时使用系统配置的默认天数。
-
-    返回：
-    - success、count、items、truncated；
-    - items 每项包含 title、processInstanceId、taskId、
-      actionerUserId、originatorUserId、originatorDeptName、
-      taskCreateTime、formComponentValues。
+    """查询本人当前待审批。user_id 留空，身份只从当前登录绑定读取。
+    process_codes 默认自动遍历应用可见模板，仅用户明确指定模板时才传。
+    days 为实例发起时间的回溯天数，1 到 120，默认 0 按配置首查，全模板数量无法核对时补查至 120 天。
+    limit 为每页 1 到 100 条，下一页传 next_cursor 到 cursor。
+    complete=false 时必须说明覆盖不足。count 为已查明细总数，items 为本页。
     """
-    session = current_session.get()
-
-    if session is not None:
-        uid = session.resolve_dingtalk_user_id(user_id)
-    else:
-        uid = _resolve_user_id(user_id)
-
-    if not uid:
-        return _json_result({
-            "success": False,
-            "need_user_id": True,
-            "message": (
-                "请先向用户询问钉钉 userId（不是手机号，也不是姓名），"
-                "拿到后再调用本工具。"
-            ),
-        })
-
-    if isinstance(process_codes, str):
-        process_codes = [
-            part.strip()
-            for part in process_codes.split(",")
-            if part.strip()
-        ]
-
-    if not isinstance(process_codes, list):
-        process_codes = []
-
-    codes = [
-        str(code).strip()
-        for code in process_codes
-        if str(code).strip()
-    ]
-
-    mcp_tools = _load_mcp_module()
-
-    if not codes:
-        codes = [mcp_tools.TEST_FORM_ONE_PROCESS_CODE]
-
-    try:
-        days = int(days or 0)
-    except (TypeError, ValueError):
-        return _json_result({
-            "success": False,
-            "error": "days 必须是整数",
-        })
-
-    if days <= 0:
-        days = DINGTALK_PENDING_DAYS
-
-    if not 1 <= days <= 120:
-        return _json_result({
-            "success": False,
-            "error": "days 必须在 1 到 120 之间",
-        })
-
-    if not DINGTALK_CLIENT_ID or not DINGTALK_CLIENT_SECRET:
-        return _json_result({
-            "success": False,
-            "error": (
-                "钉钉应用未配置：请检查 config.py 或 .env 中的 "
-                "DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET。"
-            ),
-        })
-
-    emit_tool_progress("正在查询钉钉待审批…")
-    _prepare_env()
-
-    try:
-        result = _run_async(
-            mcp_tools.dingtalk_list_pending_approvals(
-                user_id=uid,
-                process_codes=codes,
-                days=days,
-            ),
-            timeout=DINGTALK_QUERY_TIMEOUT,
-        )
-    except Exception as exc:
-        logger.exception(
-            "查询钉钉待审批失败 "
-            f"user_id={uid} process_codes={codes}"
-        )
-        return _json_result({
-            "success": False,
-            "error": f"查询钉钉待审批失败：{exc}",
-        })
-
-    items = result.get("items") if isinstance(result, dict) else None
-
-    if not isinstance(items, list):
-        items = []
-
-    emit_tool_progress(
-        f"查询完成，共 {len(items)} 条待审批"
-    )
-
-    display_items: list[dict] = []
-
-    for item in items[:20]:
-        if not isinstance(item, dict):
-            continue
-
-        display_items.append({
-            "title": item.get("title") or "",
-            "processInstanceId": item.get("processInstanceId") or "",
-            "taskId": item.get("taskId"),
-            "actionerUserId": uid,
-            "originatorUserId": item.get("originatorUserId") or "",
-            "originatorDeptName": item.get("originatorDeptName") or "",
-            "taskCreateTime": item.get("taskCreateTime"),
-            "formComponentValues": _compact_form_values(
-                item.get("formComponentValues")
-            ),
-        })
-
-    logger.info(
-        "钉钉待审批查询成功 "
-        f"user_id={uid} count={len(items)} "
-        f"returned={len(display_items)}"
-    )
-
-    return _json_result({
-        "success": True,
-        "count": len(items),
-        "items": display_items,
-        "truncated": len(items) > len(display_items),
-        "scope": {
-            "userId": uid,
-            "processCodes": codes,
-            "days": days,
-        },
-    })
+    # 保留原审批工具的参数和返回格式，复用统一查询的身份校验和分页逻辑。
+    from monitor_class.tasks.task_service import query
+    return query(source="approval", user_id=user_id, codes=process_codes,
+                 days=days, limit=limit, cursor=cursor, legacy=True)
 
 
 # ============================================================
@@ -524,7 +383,7 @@ def dingtalk_execute_approval_task(
     - task_id：待处理任务 ID，从待审批列表结果中获取。
     - result：只能为 agree（同意）或 refuse（拒绝）。
     - actioner_user_id：处理人的钉钉 userId。
-      留空时优先使用账号保存的钉钉身份；没有保存时使用系统默认。
+      留空时使用当前 OAuth 绑定身份，未绑定请先登录钉钉。
     - remark：审批意见，可以为空。
     - title：审批标题，仅用于 App 弹窗展示，可不填。
 
@@ -594,8 +453,7 @@ def dingtalk_execute_approval_task(
             "success": False,
             "need_actioner_user_id": True,
             "message": (
-                "请先向用户询问处理人的钉钉 userId"
-                "（不是手机号，也不是姓名）。"
+                "请先在连接设置中登录绑定钉钉。"
             ),
         })
 
@@ -703,8 +561,7 @@ def dingtalk_set_identity(
     - clear：True 时清空两个值，回到引擎默认。
 
     本工具只修改本地保存的默认身份，不会调用钉钉接口。
-    如果用户只是临时查询某个 userId 的审批，不要调用本工具，
-    直接在 dingtalk_list_pending_approvals 里传 user_id。
+    此旧工具不再注册；审批查询只使用当前 OAuth 绑定。
     """
     session = current_session.get()
 
@@ -770,8 +627,9 @@ def dingtalk_search_user_by_name(
 ) -> str:
     """按姓名、拼音或英文名搜索钉钉用户，返回匹配的 userId 列表。
 
-    当用户只提供姓名、不知道钉钉 userId，或说“查一下刘博的待审批”
-    “以后用刘博的钉钉身份”等时，先调用本工具。
+    当用户只提供姓名、不知道钉钉 userId，或需要在通讯录中按姓名查找时，
+    先调用本工具。搜索到的 userId 仅用于通讯录确认或指定审批人，
+    不能据此切换当前登录/绑定的钉钉身份。
 
     参数说明：
     - query_word：搜索关键词，通常是姓名。
@@ -913,8 +771,6 @@ def dingtalk_get_user_detail(
     当已经拿到 userId，需要确认姓名或获取部门 ID 时调用。
     典型场景：
     - 按姓名搜索到多个 userId，逐个查询详情让用户确认；
-    - 用户说“以后默认用我的钉钉身份”时，查部门 ID 后
-      再调用 dingtalk_set_identity 保存；
     - 按姓名查询待审批或提交审批前，先解析 userId + 部门。
 
     参数说明：
@@ -1473,8 +1329,7 @@ def dingtalk_submit_general_form(
             "success": False,
             "need_originator_user_id": True,
             "message": (
-                "请先向用户询问发起人的钉钉 userId"
-                "（不是手机号，也不是姓名）。"
+                "请先在连接设置中登录绑定钉钉。"
             ),
         })
 

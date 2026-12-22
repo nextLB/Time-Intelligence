@@ -60,6 +60,7 @@ struct BackendUiRefs {
 
     // 左侧历史会话栏
     QPushButton *newConversationButton = nullptr;
+    QPushButton *workOrderButton = nullptr;
     QPushButton *refreshHistoryButton = nullptr;
     QPushButton *saveConversationButton = nullptr;
     QLabel *currentConversationLabel = nullptr;
@@ -107,6 +108,8 @@ struct BackendUiRefs {
     // 连接设置弹窗（原顶部连接面板）
     QDialog *connectionDialog = nullptr;
     QLabel *connectionStatusLabel = nullptr;
+    QLabel *dingtalkBindingLabel = nullptr;
+    QPushButton *dingtalkLoginButton = nullptr;
 
     // 主题切换菜单项（由 BackendController 绑定，纯 UI）
     QAction *themeNightAction = nullptr;

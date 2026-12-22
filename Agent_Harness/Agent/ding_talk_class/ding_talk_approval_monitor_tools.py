@@ -38,6 +38,20 @@ def _load_monitor_module():
     return ding_talk_approval_monitor
 
 
+def _register_notification_session(session) -> int:
+    """登记当前已连接的 UserSession，并补发未读通知汇总。"""
+    if session is None or not callable(getattr(session, "send", None)):
+        return 0
+
+    try:
+        from ding_talk_class import ding_talk_approval_notifier
+
+        return ding_talk_approval_notifier.register_session(session)
+    except Exception:
+        logger.exception("登记审批通知会话失败")
+        return 0
+
+
 def _session_account_and_user(session, user_id: str) -> tuple[int, str]:
     """从当前会话取 App 账号 ID，并解析实际钉钉 userId。"""
     uid = str(user_id or "").strip()
@@ -65,8 +79,7 @@ def dingtalk_start_approval_monitor(
     """开始监控对应用户的钉钉审批事件（后台 Stream 监听）。
 
     当用户说“帮我监控钉钉审批”“开始监听我的待审批”“有新审批提醒我”
-    等时调用。首次调用会在引擎进程内启动后台监听，后续调用可追加
-    监控目标。当前 App 账号与钉钉 userId 的对应关系会保存到事件库；
+    等时调用。只允许监控当前 OAuth 绑定的钉钉账号。当前 App 账号与钉钉 userId 的对应关系会保存到事件库；
     多个 App 账号可以分别登记各自的钉钉账号。
 
     user_id 留空时使用当前账号保存的钉钉身份；user_name 仅用于日志
@@ -80,8 +93,7 @@ def dingtalk_start_approval_monitor(
             "success": False,
             "need_user_id": True,
             "message": (
-                "请先向用户询问钉钉 userId（不是手机号，也不是姓名），"
-                "拿到后再调用本工具。"
+                "请先在连接设置中登录绑定钉钉。"
             ),
         })
 
@@ -98,6 +110,9 @@ def dingtalk_start_approval_monitor(
             "success": False,
             "error": f"启动钉钉审批监控失败：{exc}",
         })
+
+    if isinstance(result, dict) and result.get("success"):
+        _register_notification_session(session)
 
     return _json_result(result)
 
@@ -117,7 +132,7 @@ def dingtalk_list_approval_events(
 
     参数说明：
     - user_id：钉钉 userId；留空时使用当前账号保存的钉钉身份，并查询
-      当前 App 账号登记的全部监控目标；
+      当前绑定的钉钉账号；
     - limit：返回条数，1-100，默认 10；
     - hours：查询最近多少小时的事件，0 表示不限时间；
     - include_raw：是否附带原始事件和完整详情 JSON。
@@ -128,13 +143,12 @@ def dingtalk_list_approval_events(
     session = current_session.get()
     account_id, uid = _session_account_and_user(session, user_id)
 
-    if account_id == 0 and not uid:
+    if not account_id or not uid:
         return _json_result({
             "success": False,
             "need_user_id": True,
             "message": (
-                "请先向用户询问钉钉 userId（不是手机号，也不是姓名），"
-                "拿到后再调用本工具。"
+                "请先在连接设置中登录绑定钉钉。"
             ),
         })
 
@@ -153,6 +167,9 @@ def dingtalk_list_approval_events(
             "success": False,
             "error": f"查询钉钉审批事件失败：{exc}",
         })
+
+    if isinstance(result, dict) and result.get("success"):
+        _register_notification_session(session)
 
     return _json_result(result)
 
@@ -185,6 +202,9 @@ def dingtalk_stop_approval_monitor(user_id: str = "") -> str:
             "success": False,
             "error": f"停止钉钉审批监控失败：{exc}",
         })
+
+    if isinstance(result, dict) and result.get("success"):
+        _register_notification_session(session)
 
     return _json_result(result)
 

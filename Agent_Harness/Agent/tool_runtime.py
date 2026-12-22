@@ -26,6 +26,7 @@ current_tool_call_id: ContextVar = ContextVar(
 
 
 TOOL_DISPLAY_NAMES = {
+    "list_my_tasks": "查询我的待办",
     "get_current_datetime": "当前时间",
     "web_search": "联网搜索",
     "fetch_page": "网页抓取",
@@ -53,6 +54,7 @@ SILENT_TOOLS = {
 
 
 _ARG_KEYS = {
+    "list_my_tasks": ("source", "status", "limit"),
     "web_search": ("query", "freshness"),
     "fetch_page": ("url",),
     "rag_search": ("query",),

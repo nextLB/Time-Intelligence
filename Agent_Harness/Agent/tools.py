@@ -22,13 +22,13 @@ from dingtalk_tools import (
     dingtalk_list_pending_approvals,
     dingtalk_list_user_visible_approval_templates,
     dingtalk_search_user_by_name,
-    dingtalk_set_identity,
     dingtalk_submit_general_form,
     dingtalk_submit_test_form_one,
 )
 from ding_talk_class.ding_talk_approval_monitor_tools import (
     register_approval_monitor_tools,
 )
+from monitor_class.work_order.work_order_tools import register_work_order_tools
 from tool_runtime import current_session
 from tools_registry import ToolRegistry
 from web_tools import fetch_page, web_search
@@ -381,10 +381,6 @@ def create_default_registry() -> ToolRegistry:
         executor="local",
     )
     registry.register(
-        dingtalk_set_identity,
-        executor="local",
-    )
-    registry.register(
         dingtalk_search_user_by_name,
         executor="local",
     )
@@ -419,6 +415,10 @@ def create_default_registry() -> ToolRegistry:
         registry.register(fetch_page, executor="local")
 
     register_approval_monitor_tools(registry)
+    # 综合待办只读查询与工单操作工具分别注册，查询时无需创建或更新工单。
+    from monitor_class.tasks.task_service import list_my_tasks
+    registry.register(list_my_tasks, executor="local")
+    register_work_order_tools(registry)
 
     return registry
 

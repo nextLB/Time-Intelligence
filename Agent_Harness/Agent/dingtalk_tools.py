@@ -1283,18 +1283,25 @@ def dingtalk_submit_general_form(
     1. 先用 dingtalk_find_approval_form_by_name 查表单；
     2. 按 schema.controls[].label 组装 form_values；缺少必填字段时
        先向用户询问，不要编造值；
-    3. 附件字段（DDAttachment）可以直接把钉钉附件对象放进 form_values，
+    3. 明细字段（TableField）需要传对象数组，每个元素是一行字段字典，
+       例如 form_values["明细"] = [{"开始时间": "2026-12-21",
+       "结束时间": "2026-12-22", "主要工作内容": "测试"}]；
+       子字段名按 schema.controls[].children[].label 填写，
+       日期区间子控件可以直接给开始/结束两个键，也可以给
+       ["2026-12-21", "2026-12-22"]；明细内的附件同样可以使用
+       ["@attach:会话附件文件名"]；
+    4. 附件字段（DDAttachment）可以直接把钉钉附件对象放进 form_values，
        例如 [{"spaceId": "...", "fileName": "...", "fileSize": "...",
        "fileType": "...", "fileId": "..."}]；
        也可以写 ["@attach:会话附件文件名"]，Agent 会先把本地文件
        上传到钉钉审批钉盘，再替换成附件对象；
-    4. 图片字段（DDPhotoField）可以使用公网 URL、media_id，
+    5. 图片字段（DDPhotoField）可以使用公网 URL、media_id，
        或 ["@file:会话附件文件名"]，Agent 会先上传到钉钉 media；
-    5. stage=need_approvers 时向用户索要审批人/抄送人 userId，
+    6. stage=need_approvers 时向用户索要审批人/抄送人 userId，
        再带 target_select_actioners 重新调用，格式：
        [{"actionerKey": "manual_sid-...",
          "actionerUserIds": ["userId1", "userId2"]}]；
-    6. 预检通过后 App 会弹窗确认，用户取消则不会提交。
+    7. 预检通过后 App 会弹窗确认，用户取消则不会提交。
     """
     form_name = str(form_name or "").strip()
     process_code = str(process_code or "").strip()
@@ -1483,6 +1490,17 @@ def dingtalk_submit_general_form(
 
     final["userMessage"] = _build_general_form_submit_message(final)
 
+    if not final.get("submitted"):
+        logger.warning(
+            "钉钉通用表单提交未成功 "
+            f"form_name={form_name!r} "
+            f"process_code={process_code} "
+            f"stage={final.get('stage')} "
+            f"reason={final.get('reason') or final.get('error') or ''} "
+            f"values="
+            f"{json.dumps(final.get('formComponentValues') or [], ensure_ascii=False)[:2000]}"
+        )
+
     logger.info(
         "钉钉通用表单提交完成 "
         f"form_name={form_name!r} "
@@ -1576,6 +1594,21 @@ def _build_general_form_submit_message(result: dict) -> str:
         client_url = result.get("clientUrl") or ""
         message = (
             f"该表单不能通过通用接口自动提交。套件类型：{suite_types}。"
+            f"原因：{reasons}。"
+        )
+        if client_url:
+            message += f"请在钉钉客户端打开：{client_url}"
+        return message
+
+    if stage == "unsupported_table":
+        reasons = "；".join(
+            str(item.get("reason") or "")
+            for item in (result.get("reasons") or [])
+            if item.get("reason")
+        )
+        client_url = result.get("clientUrl") or ""
+        message = (
+            "该表单的明细控件不能通过通用接口自动提交。"
             f"原因：{reasons}。"
         )
         if client_url:

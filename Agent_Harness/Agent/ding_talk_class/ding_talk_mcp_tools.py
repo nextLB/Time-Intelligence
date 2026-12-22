@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -51,6 +52,17 @@ SUITE_COMPONENTS = {
     "InvoiceField",
     "RecipientAccountField",
 }
+
+# 钉钉明细（TableField）内部不允许的子控件类型
+TABLE_FIELD_UNSUPPORTED_CHILDREN = {
+    "TableField",
+    "DDMultiSelectField",
+    "DDPhotoField",
+}
+
+# 钉钉明细最多 100 行，序列化后的 value 不能超过 65535 字符
+TABLE_FIELD_MAX_ROWS = 100
+TABLE_FIELD_MAX_VALUE_CHARS = 65535
 
 IMAGE_CONTENT_TYPES = {
     ".jpg": "image/jpeg",
@@ -954,6 +966,74 @@ def analyze_suite_controls(
     }
 
 
+def analyze_table_field_support(
+    controls: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """检查明细控件（TableField）是否包含钉钉不允许嵌套的子控件。"""
+    reasons: list[dict[str, Any]] = []
+    blocked = False
+    table_count = 0
+
+    for control in controls or []:
+        if not isinstance(control, dict):
+            continue
+
+        if (control.get("componentName") or "") != "TableField":
+            continue
+
+        table_count += 1
+        table_label = str(control.get("label") or "").strip() or "TableField"
+
+        for child in control.get("children") or []:
+            if not isinstance(child, dict):
+                continue
+
+            child_component = child.get("componentName") or ""
+
+            if child_component == "TextNote":
+                continue
+
+            if child_component == "TableField":
+                blocked = True
+                reasons.append({
+                    "control": table_label,
+                    "componentName": "TableField",
+                    "reason": "钉钉明细控件不支持嵌套明细（TableField）",
+                })
+                continue
+
+            if child_component in ("DDMultiSelectField", "DDPhotoField"):
+                blocked = True
+                reasons.append({
+                    "control": table_label,
+                    "componentName": "TableField",
+                    "childComponent": child_component,
+                    "reason": (
+                        f"钉钉明细控件不支持子控件类型 {child_component}，"
+                        "通用接口不能自动提交"
+                    ),
+                })
+                continue
+
+            if child_component in SUITE_COMPONENTS:
+                blocked = True
+                reasons.append({
+                    "control": table_label,
+                    "componentName": "TableField",
+                    "childComponent": child_component,
+                    "reason": (
+                        "钉钉明细控件包含业务/假勤套件子控件 "
+                        f"{child_component}，通用接口不能自动提交"
+                    ),
+                })
+
+    return {
+        "blocked": blocked,
+        "reasons": reasons,
+        "tableCount": table_count,
+    }
+
+
 def collect_value_hints(
     controls: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -964,6 +1044,41 @@ def collect_value_hints(
         component = control.get("componentName") or ""
         label = str(control.get("label") or "").strip() or component
         required = bool(control.get("required"))
+
+        if component == "TableField":
+            child_hints: list[dict[str, Any]] = []
+
+            for child in control.get("children") or []:
+                if not isinstance(child, dict):
+                    continue
+
+                child_component = child.get("componentName") or ""
+
+                if child_component == "TextNote":
+                    continue
+
+                child_hints.append({
+                    "label": child.get("label") or "",
+                    "componentName": child_component,
+                    "required": bool(child.get("required")),
+                })
+
+            hints.append(
+                {
+                    "control": label,
+                    "componentName": component,
+                    "required": required,
+                    "hint": (
+                        "明细需传对象数组：form_values[\"明细\"] = "
+                        "[{子控件label: 值, ...}, ...]；"
+                        "日期区间可传 {\"开始时间\":\"yyyy-MM-dd\","
+                        "\"结束时间\":\"yyyy-MM-dd\"} 或 [\"起\",\"止\"]；"
+                        "附件用附件对象或 [\"@attach:会话文件名\"]"
+                    ),
+                    "children": child_hints,
+                }
+            )
+            continue
 
         if component == "DDPhotoField":
             hints.append(
@@ -1037,15 +1152,30 @@ def attach_submission_support(entry: dict[str, Any]) -> None:
 
     controls = schema.get("controls") or []
     suite_info = analyze_suite_controls(controls)
+    table_info = analyze_table_field_support(controls)
     value_hints = collect_value_hints(controls)
 
-    blocked = bool(suite_info["blocked"])
+    suite_blocked = bool(suite_info["blocked"])
+    table_blocked = bool(table_info["blocked"])
+    blocked = suite_blocked or table_blocked
+
+    if suite_blocked:
+        mode = "unsupported_suite"
+    elif table_blocked:
+        mode = "unsupported_table"
+    else:
+        mode = "general"
+
+    suite_types = list(suite_info["suiteTypes"])
+
+    if table_blocked:
+        suite_types.append("TableField")
 
     entry["submissionSupport"] = {
-        "mode": "unsupported_suite" if blocked else "general",
+        "mode": mode,
         "autoSubmit": not blocked,
-        "suiteTypes": suite_info["suiteTypes"],
-        "reasons": suite_info["reasons"],
+        "suiteTypes": suite_types,
+        "reasons": suite_info["reasons"] + table_info["reasons"],
         "valueHints": value_hints,
         "skippedControls": suite_info["skipped"],
         "clientUrl": entry.get("url") or "",
@@ -1273,19 +1403,26 @@ def parse_to_datetime(value: Any) -> datetime:
     raise ValueError(f"无法识别的时间格式：{text}")
 
 
-def format_date_value(control: dict[str, Any], value: Any) -> str:
-    """按控件的 format 生成日期字符串。"""
+def format_date_value(
+    control: dict[str, Any],
+    value: Any,
+    default_format: str | None = None,
+) -> str:
+    """按控件的 format 生成日期字符串；未配置 format 时可用默认格式。"""
     parsed = parse_to_datetime(value)
 
     pattern = str(control.get("format") or "").strip()
 
     if not pattern:
-        unit = str(control.get("unit") or "").strip()
-        pattern = (
-            "yyyy-MM-dd"
-            if unit in ("天", "day")
-            else "yyyy-MM-dd HH:mm"
-        )
+        if default_format:
+            pattern = default_format
+        else:
+            unit = str(control.get("unit") or "").strip()
+            pattern = (
+                "yyyy-MM-dd"
+                if unit in ("天", "day")
+                else "yyyy-MM-dd HH:mm"
+            )
 
     return parsed.strftime(java_pattern_to_strftime(pattern))
 
@@ -1360,18 +1497,11 @@ def serialize_value(control: dict[str, Any], value: Any) -> str | None:
         return format_date_value(control, value)
 
     if component == "DDDateRangeField":
-        items = (
-            value if isinstance(value, (list, tuple))
-            else [value, value]
-        )
+        return _serialize_date_range_value(control, value)
 
-        if len(items) != 2:
-            raise ValueError("时间区间需要两个时间值")
-
-        return json.dumps(
-            [format_date_value(control, item) for item in items],
-            ensure_ascii=False,
-        )
+    if component == "TableField":
+        serialized, _ = serialize_table_field(control, value)
+        return serialized
 
     if component in (
         "DDPhotoField",
@@ -1422,43 +1552,398 @@ def analyze_controls(
     return fields, unsupported
 
 
+def _label_parts(control: dict[str, Any]) -> list[str]:
+    """解析形如 '["开始时间","结束时间"]' 的控件 label 分段名称。"""
+    label = str(control.get("label") or "").strip()
+
+    if not (label.startswith("[") and label.endswith("]")):
+        return []
+
+    try:
+        parts = json.loads(label)
+    except json.JSONDecodeError:
+        return []
+
+    if not isinstance(parts, list):
+        return []
+
+    return [
+        str(part).strip()
+        for part in parts
+        if str(part).strip()
+    ]
+
+
+def _candidate_keys_and_parts(
+    control: dict[str, Any],
+) -> tuple[list[str], list[str]]:
+    """返回控件可用的匹配键（label/id/bizAlias/常见拼接写法）和 label 分段。"""
+    candidates: list[str] = []
+
+    def add(raw: Any) -> None:
+        if raw is None:
+            return
+        text = str(raw).strip()
+        if text and text not in candidates:
+            candidates.append(text)
+
+    add(control.get("label"))
+    add(control.get("id"))
+    add(control.get("bizAlias"))
+
+    parts = _label_parts(control)
+
+    if len(parts) >= 2:
+        for separator in (" / ", "~", "～", " - ", "-", "至", "到", "/"):
+            add(separator.join(parts))
+
+    return candidates, parts
+
+
 def _provided_value_for(
     control: dict[str, Any],
     provided: dict[str, Any],
 ) -> tuple[Any, bool]:
     """按 label / id / bizAlias / 友好显示名匹配用户提供的值。"""
-    label = str(control.get("label") or "").strip()
-
-    candidates: list[str] = []
-
-    if label:
-        candidates.append(label)
-
-    control_id = str(control.get("id") or "").strip()
-    if control_id:
-        candidates.append(control_id)
-
-    biz_alias = str(control.get("bizAlias") or "").strip()
-    if biz_alias:
-        candidates.append(biz_alias)
-
-    if label.startswith("[") and label.endswith("]"):
-        try:
-            parts = json.loads(label)
-            if isinstance(parts, list):
-                joined = " / ".join(
-                    str(part) for part in parts if part
-                )
-                if joined:
-                    candidates.append(joined)
-        except json.JSONDecodeError:
-            pass
+    candidates, parts = _candidate_keys_and_parts(control)
 
     for key in candidates:
         if key in provided:
             return provided[key], True
 
+    # 日期区间等分段控件允许把各段作为独立 key 提供。
+    if len(parts) >= 2 and all(part in provided for part in parts):
+        return [provided[part] for part in parts], True
+
     return None, False
+
+
+def _serialize_date_range_value(
+    control: dict[str, Any],
+    value: Any,
+) -> str:
+    """把日期区间值序列化为钉钉要求的 JSON 数组字符串（yyyy-MM-dd）。"""
+    parts = _label_parts(control)
+    items: list[Any] | None = None
+
+    if isinstance(value, dict):
+        if len(parts) >= 2 and all(part in value for part in parts):
+            items = [value[part] for part in parts]
+        else:
+            available = " / ".join(parts) if parts else "开始时间 / 结束时间"
+            raise ValueError(
+                f"时间区间需要两个时间值，可用键：{available}"
+            )
+    elif isinstance(value, str):
+        text = value.strip()
+        parsed = None
+
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                parsed = None
+
+        if isinstance(parsed, list):
+            items = parsed
+        else:
+            split_items = re.split(
+                r"\s*(?:~|～|至|到|,|，)\s*",
+                text,
+            )
+            items = split_items if len(split_items) == 2 else [text, text]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        # 兼容旧行为：单个时间值视为起止相同的时间区间。
+        items = [value, value]
+
+    if items is None or len(items) != 2:
+        raise ValueError("时间区间需要两个时间值")
+
+    return json.dumps(
+        [
+            format_date_value(
+                control,
+                item,
+                default_format="yyyy-MM-dd",
+            )
+            for item in items
+        ],
+        ensure_ascii=False,
+    )
+
+
+def _serialize_attachment_value(
+    control: dict[str, Any],
+    value: Any,
+) -> str:
+    """把明细内的附件子控件序列化为钉钉附件对象数组字符串。"""
+    items = value if isinstance(value, (list, tuple)) else [value]
+    normalized: list[dict[str, Any]] = []
+
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError(
+                "DDAttachment 需要附件对象（含 spaceId/fileId 等字段），"
+                "或先使用 [\"@attach:会话附件文件名\"]"
+            )
+        normalized.append(item)
+
+    return json.dumps(normalized, ensure_ascii=False)
+
+
+def _is_preformatted_table_payload(value: Any) -> bool:
+    """判断是否已经是钉钉要求的二维 [{name, value}, ...] 结构。"""
+    if not isinstance(value, list) or not value:
+        return False
+
+    for row in value:
+        if not isinstance(row, list) or not row:
+            return False
+
+        for item in row:
+            if not isinstance(item, dict):
+                return False
+            if set(item.keys()) != {"name", "value"}:
+                return False
+            if not str(item.get("name") or "").strip():
+                return False
+
+    return True
+
+
+def serialize_table_field(
+    control: dict[str, Any],
+    value: Any,
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """把 TableField（明细）的输入组装成钉钉二维数组 JSON 字符串。
+
+    支持输入：
+        - 对象数组：[{"开始时间": "2026-12-21", "主要工作内容": "测试"}]
+        - 单个对象：{"主要工作内容": "测试"}
+        - JSON 字符串：上述对象的 JSON，或已符合钉钉格式的二维数组
+    """
+    label = str(control.get("label") or "").strip() or "TableField"
+    component = control.get("componentName") or "TableField"
+    problems: list[dict[str, Any]] = []
+
+    def problem(reason: str, row: int | None = None) -> None:
+        item: dict[str, Any] = {
+            "control": label,
+            "componentName": component,
+            "reason": reason,
+        }
+        if row is not None:
+            item["row"] = row
+        problems.append(item)
+
+    raw_rows = value
+
+    if isinstance(raw_rows, str):
+        text = raw_rows.strip()
+
+        if not text:
+            return None, []
+
+        try:
+            parsed = json.loads(text)
+        except Exception as exc:  # noqa: BLE001
+            problem(f"明细值不是合法的 JSON：{exc}")
+            return None, problems
+
+        if _is_preformatted_table_payload(parsed):
+            if len(parsed) > TABLE_FIELD_MAX_ROWS:
+                problem(f"明细最多支持 {TABLE_FIELD_MAX_ROWS} 行")
+                return None, problems
+
+            serialized = json.dumps(parsed, ensure_ascii=False)
+            if len(serialized) > TABLE_FIELD_MAX_VALUE_CHARS:
+                problem(
+                    "明细内容超过钉钉 "
+                    f"{TABLE_FIELD_MAX_VALUE_CHARS} 字符长度限制"
+                )
+                return None, problems
+
+            return serialized, []
+
+        raw_rows = parsed
+
+    if isinstance(raw_rows, dict):
+        raw_rows = [raw_rows]
+
+    if not isinstance(raw_rows, (list, tuple)):
+        problem("明细需要是对象数组，每个元素是一行字段字典")
+        return None, problems
+
+    rows = list(raw_rows)
+
+    if not rows:
+        if control.get("required"):
+            problem("明细为必填项，至少需要填写一行")
+            return None, problems
+        return None, []
+
+    if len(rows) > TABLE_FIELD_MAX_ROWS:
+        problem(f"明细最多支持 {TABLE_FIELD_MAX_ROWS} 行")
+        return None, problems
+
+    children = [
+        child
+        for child in (control.get("children") or [])
+        if isinstance(child, dict)
+        and (child.get("componentName") or "") != "TextNote"
+    ]
+
+    if not children:
+        problem("明细控件缺少子控件定义，无法组装")
+        return None, problems
+
+    known_keys: set[str] = set()
+    child_infos: list[tuple[dict[str, Any], list[str]]] = []
+
+    for child in children:
+        candidates, parts = _candidate_keys_and_parts(child)
+        known_keys.update(candidates)
+        known_keys.update(parts)
+        child_infos.append((child, parts))
+
+    child_labels = [
+        str(child.get("label") or "").strip()
+        or str(child.get("componentName") or "")
+        for child in children
+    ]
+
+    serialized_rows: list[list[dict[str, str]]] = []
+
+    for row_index, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            problem(f"明细第 {row_index} 行必须是字段字典", row_index)
+            continue
+
+        unknown = [
+            str(key)
+            for key in row.keys()
+            if str(key) not in known_keys
+        ]
+
+        if unknown:
+            problem(
+                f"明细第 {row_index} 行存在未识别的字段："
+                + "、".join(unknown)
+                + "；可用字段："
+                + "、".join(child_labels),
+                row_index,
+            )
+
+        row_items: list[dict[str, str]] = []
+
+        for child, child_parts in child_infos:
+            child_component = child.get("componentName") or ""
+            child_label = (
+                str(child.get("label") or "").strip()
+                or child_component
+            )
+            child_required = bool(child.get("required"))
+
+            raw_value, found = _provided_value_for(child, row)
+
+            if not found and child_parts and any(
+                part in row for part in child_parts
+            ):
+                problem(
+                    f"明细第 {row_index} 行字段「{child_label}」缺少完整的起止值"
+                    f"（需要：{'、'.join(child_parts)}）",
+                    row_index,
+                )
+                continue
+
+            if not found or raw_value in (None, "", [], {}):
+                if child_required:
+                    problem(
+                        f"明细第 {row_index} 行缺少必填字段「{child_label}」",
+                        row_index,
+                    )
+                continue
+
+            if child_component in TABLE_FIELD_UNSUPPORTED_CHILDREN:
+                problem(
+                    f"明细第 {row_index} 行字段「{child_label}」的控件类型 "
+                    f"{child_component} 不支持放在明细中",
+                    row_index,
+                )
+                continue
+
+            if child_component in SUITE_COMPONENTS:
+                problem(
+                    f"明细第 {row_index} 行字段「{child_label}」包含"
+                    f"业务/假勤套件控件 {child_component}，不支持自动提交",
+                    row_index,
+                )
+                continue
+
+            try:
+                if child_component == "DDDateRangeField":
+                    serialized = _serialize_date_range_value(
+                        child,
+                        raw_value,
+                    )
+                elif child_component == "DDAttachment":
+                    serialized = _serialize_attachment_value(
+                        child,
+                        raw_value,
+                    )
+                else:
+                    serialized = serialize_value(child, raw_value)
+            except Exception as exc:  # noqa: BLE001
+                problem(
+                    f"明细第 {row_index} 行字段「{child_label}」"
+                    f"值格式转换失败：{exc}",
+                    row_index,
+                )
+                continue
+
+            if serialized is None:
+                if child_required:
+                    problem(
+                        f"明细第 {row_index} 行字段「{child_label}」"
+                        f"控件类型 {child_component} 暂不支持自动提交",
+                        row_index,
+                    )
+                continue
+
+            row_items.append({
+                "name": child_label,
+                "value": serialized,
+            })
+
+        if not row_items:
+            if not unknown:
+                problem(
+                    f"明细第 {row_index} 行没有有效的字段值",
+                    row_index,
+                )
+            continue
+
+        serialized_rows.append(row_items)
+
+    if problems:
+        return None, problems
+
+    if not serialized_rows:
+        problem("明细没有有效的字段值")
+        return None, problems
+
+    serialized = json.dumps(serialized_rows, ensure_ascii=False)
+
+    if len(serialized) > TABLE_FIELD_MAX_VALUE_CHARS:
+        problem(
+            "明细内容超过钉钉 "
+            f"{TABLE_FIELD_MAX_VALUE_CHARS} 字符长度限制"
+        )
+        return None, problems
+
+    return serialized, []
 
 
 def build_component_values(
@@ -1496,6 +1981,24 @@ def build_component_values(
                         ),
                     }
                 )
+            continue
+
+        if component == "TableField":
+            serialized, table_problems = serialize_table_field(
+                control,
+                value,
+            )
+
+            if table_problems:
+                problems.extend(table_problems)
+
+            if serialized is None:
+                continue
+
+            component_values.append({
+                "name": label,
+                "value": serialized,
+            })
             continue
 
         try:
@@ -1908,6 +2411,11 @@ async def dingtalk_submit_general_form(
     """通用表单自动提交。
 
     普通表单和附件对象（DDAttachment 的 form_values 对象）走通用流程；
+    明细控件（TableField）支持传对象数组，每个元素是一行字段字典，
+    例如 form_values["明细"] = [{"开始时间": "2026-12-21",
+    "结束时间": "2026-12-22", "主要工作内容": "测试"}]；
+    日期区间子控件可直接用开始/结束两个键，也支持传入
+    ["2026-12-21", "2026-12-22"] 或 JSON 数组字符串。
     假勤/业务套件会被拦截并返回 reasons/clientUrl。
     """
     process_code = process_code.strip()
@@ -1962,6 +2470,29 @@ async def dingtalk_submit_general_form(
             "clientUrl": client_url,
             "message": (
                 "该表单包含钉钉业务/假勤套件控件，"
+                "通用接口不能自动提交；请在钉钉客户端提交"
+            ),
+        }
+
+    table_info = analyze_table_field_support(controls)
+
+    if table_info["blocked"]:
+        client_url = await find_template_url(process_code)
+
+        return {
+            "success": False,
+            "submitted": False,
+            "stage": "unsupported_table",
+            "formName": form_name,
+            "processCode": process_code,
+            "suiteTypes": ["TableField"],
+            "reasons": table_info["reasons"],
+            "valueHints": value_hints,
+            "formComponentValues": component_values,
+            "skippedControls": suite_info["skipped"],
+            "clientUrl": client_url,
+            "message": (
+                "该表单的明细控件包含不支持的子控件或嵌套结构，"
                 "通用接口不能自动提交；请在钉钉客户端提交"
             ),
         }

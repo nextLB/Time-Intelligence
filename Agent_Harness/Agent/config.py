@@ -59,6 +59,18 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+
+    if raw is None:
+        return default
+
+    try:
+        return float(raw.strip())
+    except (TypeError, ValueError):
+        return default
+
+
 # ============================================================
 # TCP 服务配置
 # ============================================================
@@ -118,8 +130,9 @@ SYSTEM_PROMPT = (
     "再调用 dingtalk_execute_approval_task；处理人使用已绑定的钉钉身份；"
     "调用后 App 会弹窗确认，用户取消则不会执行。"
     "7、钉钉身份绑定：只能由用户在连接设置中点击“通过钉钉登录绑定”"
-    "完成；不要调用 dingtalk_set_identity，也不要让用户手动填写 userId"
-    "作为身份绑定。未绑定时提醒用户先完成钉钉登录绑定。"
+    "完成；dingtalk_set_identity 当前未提供，不要调用，也不要向用户宣称"
+    "该工具可用，更不要让用户手动填写 userId 作为身份绑定。"
+    "未绑定时提醒用户先完成钉钉登录绑定。"
     "8、钉钉通讯录：当用户只给姓名、不知道钉钉 userId，或要按姓名查询、"
     "提交时，先调用 dingtalk_search_user_by_name 搜索 userId；"
     "拿到 userId 后再调用 dingtalk_get_user_detail 获取姓名和部门 ID。"
@@ -150,6 +163,13 @@ SYSTEM_PROMPT = (
     "用户说“按我上传的 PDF 填表”时，先调用 list_conversation_files，"
     "再调用 read_conversation_file 读取 PDF；"
     "提取不到文字（扫描件）时请用户直接粘贴内容。"
+    "13、钉钉审批监控与实时提醒：用户要开启监控、停止监控或查询已保存的审批事件时，"
+    "分别调用 dingtalk_start_approval_monitor、dingtalk_stop_approval_monitor、"
+    "dingtalk_list_approval_events。监控开启且 App 已连接当前账号时，引擎收到新的"
+    "待审批任务事件（change_type=start）会自动向 App 弹出气泡实时提醒，不需要模型轮询；"
+    "App 未连接时通知保留为未读，下次连接或调用任一监控工具后汇总为“有 N 条新审批”。"
+    "当前只有新的待审批任务（start）会弹窗提醒，已处理/已取消（finish/cancel）事件"
+    "只写入事件库供查询、不弹窗。用户问及弹窗或提醒时按此如实回答，不要声称“不会通知”。"
 )
 
 
@@ -411,6 +431,40 @@ DINGTALK_QUERY_TIMEOUT = _env_int("DINGTALK_QUERY_TIMEOUT", 180)
 
 # 待审批首轮回溯天数（1-120），总数不符或无法核实时自动补查。
 DINGTALK_PENDING_DAYS = _env_int("DINGTALK_PENDING_DAYS", 30)
+
+# 钉钉审批查询限流控制：
+# 模板扫描默认低并发 + 请求间隔，避免触发应用级 QPS 流控。
+DINGTALK_QPS_CONCURRENCY = max(
+    1,
+    _env_int("DINGTALK_QPS_CONCURRENCY", 2),
+)
+DINGTALK_QPS_MIN_INTERVAL_SECONDS = max(
+    0.0,
+    _env_float("DINGTALK_QPS_MIN_INTERVAL_SECONDS", 0.25),
+)
+# 限流/瞬时错误最大尝试次数（含首次）与指数退避基数。
+DINGTALK_QPS_RETRY_MAX = max(
+    1,
+    _env_int("DINGTALK_QPS_RETRY_MAX", 4),
+)
+DINGTALK_QPS_RETRY_BASE_SECONDS = max(
+    0.1,
+    _env_float("DINGTALK_QPS_RETRY_BASE_SECONDS", 1.0),
+)
+
+# 审批事件对账兜底：定期用待审批列表补偿 Stream 丢失/断线期间的 start 事件。
+DINGTALK_RECONCILE_ENABLED = os.getenv(
+    "DINGTALK_RECONCILE_ENABLED",
+    "true",
+).strip().lower() in ("1", "true", "yes", "on")
+DINGTALK_RECONCILE_INTERVAL_SECONDS = _env_int(
+    "DINGTALK_RECONCILE_INTERVAL_SECONDS",
+    120,
+)
+DINGTALK_RECONCILE_COOLDOWN_SECONDS = _env_int(
+    "DINGTALK_RECONCILE_COOLDOWN_SECONDS",
+    30,
+)
 
 # 钉钉审批表单 schema 的引擎侧导出目录
 if USE_SMALLEST_DATASETS:

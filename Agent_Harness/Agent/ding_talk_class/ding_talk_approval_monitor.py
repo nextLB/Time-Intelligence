@@ -791,6 +791,7 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
         detail_fetcher: Callable[[str], Any] | None = None,
         print_raw_event: bool = PRINT_RAW_EVENT,
         event_listener: Callable[[dict[str, Any]], None] | None = None,
+        event_callback: Callable[[], None] | None = None,
     ):
         super().__init__()
 
@@ -821,6 +822,7 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
         self.detail_fetcher = detail_fetcher or fetch_instance_detail
         self.print_raw_event = bool(print_raw_event)
         self.event_listener = event_listener
+        self.event_callback = event_callback
 
         # 每个钉钉 userId 维护自己的待处理任务集合，与原脚本单用户语义一致，
         # 同时避免多个账号的 taskId 互相干扰。
@@ -887,6 +889,10 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
     def _emit_event_listener(self, record: dict[str, Any]) -> None:
         """通知已写入事件库后，把精简记录交给通知模块。"""
         if self.event_listener is None:
+            logger.info(
+                "审批事件未配置通知回调 "
+                f"event_id={record.get('event_id')}"
+            )
             return
 
         try:
@@ -909,19 +915,36 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
             staff_id = str(
                 data.get("staffId") or data.get("staffid") or ""
             ).strip()
-
-            if not staff_id or staff_id not in self._target_provider():
-                return AckMessage.STATUS_OK, "OK"
-
-            header_event_id = str(
-                getattr(headers, "event_id", "") or ""
-            ).strip()
-
             change_type = str(data.get("type") or "").strip()
             process_instance_id = str(
                 data.get("processInstanceId") or ""
             ).strip()
             task_id = str(data.get("taskId") or "").strip()
+
+            if self.event_callback is not None:
+                try:
+                    self.event_callback()
+                except Exception:
+                    logger.exception("执行审批事件到达回调失败")
+
+            logger.info(
+                "收到钉钉审批事件 "
+                f"staff_id={staff_id or '空'} type={change_type or '空'} "
+                f"instance_id={process_instance_id or '空'} "
+                f"task_id={task_id or '空'}"
+            )
+
+            if not staff_id or staff_id not in self._target_provider():
+                logger.info(
+                    "忽略非监控目标的钉钉审批事件 "
+                    f"staff_id={staff_id or '空'} type={change_type or '空'} "
+                    f"instance_id={process_instance_id or '空'}"
+                )
+                return AckMessage.STATUS_OK, "OK"
+
+            header_event_id = str(
+                getattr(headers, "event_id", "") or ""
+            ).strip()
 
             if header_event_id:
                 event_id = header_event_id
@@ -962,10 +985,22 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
             )
 
             if not inserted:
+                logger.info(
+                    "忽略重复钉钉审批事件 "
+                    f"event_id={event_id} staff_id={staff_id} "
+                    f"type={change_type}"
+                )
                 return AckMessage.STATUS_OK, "OK"
 
             with self._active_lock:
                 self.active_tasks = next_tasks
+
+            logger.info(
+                "钉钉审批事件已保存 "
+                f"event_id={event_id} staff_id={staff_id} "
+                f"type={change_type or '空'} "
+                f"is_new_task={is_new_task} active_count={active_count}"
+            )
 
             staff_name = self._staff_name(staff_id)
 
@@ -1075,6 +1110,23 @@ class ApprovalMonitorEventHandler(dingtalk_stream.EventHandler):
 # ============================================================
 
 
+class _StreamLifecycleLogHandler(logging.Handler):
+    """把 DingTalk Stream SDK 日志转给 Service 更新连接状态。"""
+
+    def __init__(self, service: "ApprovalMonitorService"):
+        super().__init__(level=logging.INFO)
+        self.service = service
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.service._on_stream_log(
+                record.levelno,
+                record.getMessage(),
+            )
+        except Exception:
+            pass
+
+
 class ApprovalMonitorService:
     """进程级钉钉审批 Stream 监控服务。"""
 
@@ -1086,6 +1138,7 @@ class ApprovalMonitorService:
         client_secret: str | None = None,
         print_raw_event: bool = PRINT_RAW_EVENT,
         event_listener: Callable[[dict[str, Any]], None] | None = None,
+        on_stream_connected: Callable[[], None] | None = None,
     ):
         self.store = store
         self.client_id = str(
@@ -1098,11 +1151,20 @@ class ApprovalMonitorService:
         ).strip()
         self.print_raw_event = bool(print_raw_event)
         self.event_listener = event_listener
+        self._on_stream_connected = on_stream_connected
 
         self._thread: threading.Thread | None = None
         self._handler: ApprovalMonitorEventHandler | None = None
         self._client = None
         self._last_error = ""
+        self._stopping = False
+
+        self._lifecycle_lock = threading.Lock()
+        self._stream_connected = False
+        self._connected_at = 0.0
+        self._last_event_at = 0.0
+        self._connect_attempts = 0
+        self._reconnect_count = 0
 
     # -------------------- 生命周期 --------------------
 
@@ -1116,6 +1178,7 @@ class ApprovalMonitorService:
         if self._thread is not None and self._thread.is_alive():
             return True
 
+        self._stopping = False
         self._thread = threading.Thread(
             target=self._run,
             name="dingtalk-approval-monitor",
@@ -1124,52 +1187,123 @@ class ApprovalMonitorService:
         self._thread.start()
         return True
 
-    def _run(self) -> None:
-        try:
-            handler = ApprovalMonitorEventHandler(
-                self.store,
-                self.store.enabled_target_ids,
-                self.store.enabled_target_names,
-                print_raw_event=self.print_raw_event,
-                event_listener=self.event_listener,
-            )
-            self._handler = handler
+    def _on_event_received(self) -> None:
+        with self._lifecycle_lock:
+            self._last_event_at = time.time()
 
-            credential = dingtalk_stream.Credential(
-                self.client_id,
-                self.client_secret,
-            )
-            client = dingtalk_stream.DingTalkStreamClient(credential)
-            client.register_all_event_handler(handler)
-            self._client = client
+    def _on_stream_log(self, levelno: int, message: str) -> None:
+        lower = message.lower()
+        now = time.time()
+        trigger_reconcile = False
 
-            targets = self.store.list_targets(enabled_only=True)
-            target_text = "、".join(
-                "{name}（App账号 {account}，钉钉 {uid}）".format(
-                    name=item["userName"] or item["userId"],
-                    account=item["accountId"],
-                    uid=item["userId"],
+        with self._lifecycle_lock:
+            if "open connection, url=" in lower:
+                if self._connect_attempts > 0:
+                    self._reconnect_count += 1
+                    logger.info(
+                        "钉钉审批 Stream 重新建立连接中 "
+                        f"reconnect={self._reconnect_count}"
+                    )
+                self._connect_attempts += 1
+                self._stream_connected = False
+            elif "endpoint is" in lower:
+                self._stream_connected = True
+                self._connected_at = now
+                self._last_error = ""
+                trigger_reconcile = True
+                logger.info(
+                    f"钉钉审批 Stream 连接已建立（{message}）"
                 )
-                for item in targets
-            ) or "无"
+            elif any(
+                key in lower
+                for key in (
+                    "open connection failed",
+                    "network exception",
+                    "unknown exception",
+                    "received disconnect",
+                )
+            ):
+                if self._stream_connected:
+                    logger.warning(
+                        f"钉钉审批 Stream 连接断开或异常：{message}"
+                    )
+                self._stream_connected = False
+                self._last_error = message
 
-            logger.info(
-                "\n".join([
-                    "=" * 72,
-                    "钉钉指定用户待审批任务监控程序",
-                    "=" * 72,
-                    f"监控人员：{target_text}",
-                    "接收事件：bpms_task_change",
-                    "程序不会同意、拒绝或修改任何审批",
-                    "请保持引擎运行",
-                    "=" * 72,
-                ])
-            )
+        if trigger_reconcile and self._on_stream_connected is not None:
+            try:
+                self._on_stream_connected()
+            except Exception:
+                logger.exception("Stream 连接成功后的回调执行失败")
 
-            client.start_forever()
-        except Exception as exc:
-            self._last_error = str(exc)
-            logger.exception("钉钉审批事件监控运行失败")
+    def _run(self) -> None:
+        stream_logger = logging.getLogger("agent_engine.dingtalk_stream")
+        stream_logger.setLevel(logging.INFO)
+        stream_logger.propagate = True
+        lifecycle_handler = _StreamLifecycleLogHandler(self)
+        stream_logger.addHandler(lifecycle_handler)
+
+        try:
+            while not self._stopping:
+                try:
+                    handler = ApprovalMonitorEventHandler(
+                        self.store,
+                        self.store.enabled_target_ids,
+                        self.store.enabled_target_names,
+                        print_raw_event=self.print_raw_event,
+                        event_listener=self.event_listener,
+                        event_callback=self._on_event_received,
+                    )
+                    self._handler = handler
+
+                    credential = dingtalk_stream.Credential(
+                        self.client_id,
+                        self.client_secret,
+                    )
+                    client = dingtalk_stream.DingTalkStreamClient(
+                        credential,
+                        logger=stream_logger,
+                    )
+                    client.register_all_event_handler(handler)
+                    self._client = client
+
+                    targets = self.store.list_targets(enabled_only=True)
+                    target_text = "、".join(
+                        "{name}（App账号 {account}，钉钉 {uid}）".format(
+                            name=item["userName"] or item["userId"],
+                            account=item["accountId"],
+                            uid=item["userId"],
+                        )
+                        for item in targets
+                    ) or "无"
+
+                    logger.info(
+                        "\n".join([
+                            "=" * 72,
+                            "钉钉指定用户待审批任务监控程序",
+                            "=" * 72,
+                            f"监控人员：{target_text}",
+                            "接收事件：bpms_task_change",
+                            "程序不会同意、拒绝或修改任何审批",
+                            "请保持引擎运行",
+                            "=" * 72,
+                        ])
+                    )
+
+                    client.start_forever()
+                except Exception as exc:
+                    self._last_error = str(exc)
+                    logger.exception("钉钉审批事件监控运行失败")
+
+                if self._stopping:
+                    break
+
+                logger.warning("钉钉审批事件监控连接已结束，5 秒后重试")
+                time.sleep(5)
+        finally:
+            stream_logger.removeHandler(lifecycle_handler)
+            with self._lifecycle_lock:
+                self._stream_connected = False
 
     @property
     def is_running(self) -> bool:
@@ -1180,15 +1314,31 @@ class ApprovalMonitorService:
         handler = self._handler
         return handler.active_task_count() if handler is not None else 0
 
+    @property
+    def stream_connected(self) -> bool:
+        with self._lifecycle_lock:
+            return self._stream_connected
+
     def status(self) -> dict[str, Any]:
         targets = self.store.list_targets(enabled_only=True)
 
+        with self._lifecycle_lock:
+            stream_connected = self._stream_connected
+            connected_at = self._connected_at
+            last_event_at = self._last_event_at
+            reconnect_count = self._reconnect_count
+            last_error = self._last_error
+
         return {
             "running": self.is_running,
+            "streamConnected": stream_connected,
+            "connectedAt": connected_at,
+            "lastEventAt": last_event_at,
+            "reconnectCount": reconnect_count,
             "targets": targets,
             "targetCount": len({item["userId"] for item in targets}),
             "activeTaskCount": self.active_task_count,
-            "lastError": self._last_error,
+            "lastError": last_error,
         }
 
 
@@ -1225,6 +1375,43 @@ def _dispatch_approval_event_notification(record: dict[str, Any]) -> None:
     ding_talk_approval_notifier.notify_approval_event(record)
 
 
+def _handle_stream_connected() -> None:
+    """Stream 连接（重）建立后触发一次对账，补偿断线期间丢失的事件。"""
+    try:
+        from ding_talk_class.ding_talk_approval_reconcile import (
+            schedule_reconcile_all,
+        )
+
+        schedule_reconcile_all(reason="stream_connected")
+    except Exception:
+        logger.exception("Stream 连接后触发审批事件对账失败")
+
+
+def _start_reconcile_support() -> None:
+    """启动定期对账线程（延迟导入，避免循环依赖）。"""
+    try:
+        from ding_talk_class.ding_talk_approval_reconcile import (
+            start_reconcile_worker,
+        )
+
+        start_reconcile_worker()
+    except Exception:
+        logger.exception("启动审批事件对账线程失败")
+
+
+def _schedule_account_reconcile(account: int, uid: str, reason: str) -> None:
+    try:
+        from ding_talk_class.ding_talk_approval_reconcile import (
+            schedule_reconcile,
+        )
+
+        schedule_reconcile(account, uid, reason=reason)
+    except Exception:
+        logger.exception(
+            f"触发审批事件对账失败 account_id={account} uid={uid}"
+        )
+
+
 def _get_or_create_service(store: ApprovalEventStore) -> ApprovalMonitorService:
     global _service
 
@@ -1233,6 +1420,7 @@ def _get_or_create_service(store: ApprovalEventStore) -> ApprovalMonitorService:
             _service = ApprovalMonitorService(
                 store,
                 event_listener=_dispatch_approval_event_notification,
+                on_stream_connected=_handle_stream_connected,
             )
 
         return _service
@@ -1253,6 +1441,9 @@ def _account_status(store, account, uid):
     handler = service._handler if service else None
     return {
         "running": bool(targets and service and service.is_running),
+        "streamConnected": bool(targets and service and service.stream_connected),
+        "reconnectCount": service._reconnect_count if targets and service else 0,
+        "lastEventAt": service._last_event_at if targets and service else 0.0,
         "targets": targets,
         "targetCount": len(targets),
         "activeTaskCount": handler.active_task_count(uid) if targets and handler else 0,
@@ -1270,6 +1461,8 @@ def restore_approval_monitor(session):
     store = get_event_store()
     if uid in {t["userId"] for t in store.list_targets(enabled_only=True, account_id=account)}:
         _get_or_create_service(store).start()
+        _start_reconcile_support()
+        _schedule_account_reconcile(account, uid, "connect")
 
 
 def start_approval_monitor(
@@ -1300,6 +1493,8 @@ def start_approval_monitor(
     was_running = service.is_running
 
     service.start()
+    _start_reconcile_support()
+    _schedule_account_reconcile(account, uid, "monitor_started")
 
     return {
         "success": True,
@@ -1310,8 +1505,8 @@ def start_approval_monitor(
         "storage": str(store.db_path),
         "message": (
             "钉钉审批监控已在后台运行，监控目标已保存；"
-            "收到的事件会保存到事件库，可通过 "
-            "dingtalk_list_approval_events 查询。"
+            "收到的新待审批任务（start 事件）会写入事件库并实时推送到 App，"
+            "也可通过 dingtalk_list_approval_events 查询历史事件。"
         ),
     }
 

@@ -43,6 +43,18 @@ from typing import Any
 
 logger = logging.getLogger("agent_engine")
 
+# 只对“新的待审批任务”弹窗提醒；finish/cancel 仍写入事件库供查询，但不推送通知。
+# 若产品需要 finish/cancel 也提醒，只需调整这个集合。
+NOTIFY_CHANGE_TYPES = ("start",)
+
+
+def should_notify_change(
+    change_type: str,
+    is_new_task: bool | None = None,
+) -> bool:
+    """判断某个审批事件变化类型是否需要弹出待审批提醒。"""
+    return str(change_type or "").strip() in NOTIFY_CHANGE_TYPES
+
 
 def _change_label(change_type: str, is_new_task: bool | None = None) -> str:
     """与监控模块一致的中文事件名称；通知记录里通常已带有 change_label。"""
@@ -204,6 +216,14 @@ class ApprovalNotificationStore:
                 ON approval_notifications (account_id, delivered_at, received_at)
                 """
             )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_approval_notifications_task
+                ON approval_notifications (
+                    account_id, staff_id, process_instance_id, task_id, change_type
+                )
+                """
+            )
             self._conn.commit()
 
     def accounts_for_staff(self, staff_id: str) -> list[int]:
@@ -235,12 +255,50 @@ class ApprovalNotificationStore:
         return [int(row["account_id"]) for row in rows
                 if bindings.get(row["account_id"], {}).get("dingtalk_user_id") == uid]
 
+    def has_notification(
+        self,
+        account_id: int,
+        staff_id: str,
+        process_instance_id: str,
+        task_id: str,
+        change_type: str = "start",
+    ) -> bool:
+        """按任务维度判断是否已为该账号生成过通知（含已送达）。"""
+        if not (
+            str(staff_id or "").strip()
+            and str(process_instance_id or "").strip()
+            and str(task_id or "").strip()
+        ):
+            return False
+
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT 1 FROM approval_notifications
+                WHERE account_id = ?
+                  AND staff_id = ?
+                  AND process_instance_id = ?
+                  AND task_id = ?
+                  AND change_type = ?
+                LIMIT 1
+                """,
+                (
+                    int(account_id),
+                    str(staff_id).strip(),
+                    str(process_instance_id).strip(),
+                    str(task_id).strip(),
+                    str(change_type or "start"),
+                ),
+            ).fetchone()
+
+        return row is not None
+
     def add_notification(
         self,
         account_id: int,
         record: dict[str, Any],
     ) -> bool:
-        """写入一条未读通知；同一账号的同一 event_id 只写一次。"""
+        """写入一条未读通知；同一账号的同一 event_id 或同一任务只写一次。"""
         event_id = str(record.get("event_id") or "").strip()
 
         if not event_id:
@@ -251,12 +309,38 @@ class ApprovalNotificationStore:
         is_new_task = record.get("is_new_task")
         change_type = str(record.get("change_type") or "")
         change_label = str(record.get("change_label") or "").strip()
+        staff_id = str(record.get("staff_id") or "")
+        process_instance_id = str(record.get("process_instance_id") or "")
+        task_id = str(record.get("task_id") or "")
 
         if not change_label:
             change_label = _change_label(change_type, is_new_task)
 
         with self._lock:
             try:
+                # 同一任务可能同时来自 Stream 事件和对账合成事件，按任务维度幂等去重。
+                if change_type and process_instance_id and task_id:
+                    duplicate = self._conn.execute(
+                        """
+                        SELECT 1 FROM approval_notifications
+                        WHERE account_id = ?
+                          AND staff_id = ?
+                          AND process_instance_id = ?
+                          AND task_id = ?
+                          AND change_type = ?
+                        LIMIT 1
+                        """,
+                        (
+                            int(account_id),
+                            staff_id,
+                            process_instance_id,
+                            task_id,
+                            change_type,
+                        ),
+                    ).fetchone()
+                    if duplicate is not None:
+                        return False
+
                 cursor = self._conn.execute(
                     """
                     INSERT OR IGNORE INTO approval_notifications (
@@ -268,12 +352,12 @@ class ApprovalNotificationStore:
                     (
                         int(account_id),
                         event_id,
-                        str(record.get("staff_id") or ""),
+                        staff_id,
                         change_type,
                         change_label,
                         str(record.get("title") or ""),
-                        str(record.get("process_instance_id") or ""),
-                        str(record.get("task_id") or ""),
+                        process_instance_id,
+                        task_id,
                         (
                             None
                             if is_new_task is None
@@ -292,19 +376,25 @@ class ApprovalNotificationStore:
                     pass
                 raise
 
+    @staticmethod
+    def _notify_placeholders() -> str:
+        return ",".join("?" for _ in NOTIFY_CHANGE_TYPES)
+
     def unread_for_account(self, account_id: int) -> list[dict[str, Any]]:
         from ding_talk_class.dingtalk_oauth import get_bound_identity
         uid = (get_bound_identity(account_id) or {}).get("dingtalk_user_id")
         if not uid:
             return []
+        placeholders = self._notify_placeholders()
         with self._lock:
             rows = self._conn.execute(
-                """
+                f"""
                 SELECT * FROM approval_notifications
                 WHERE account_id = ? AND staff_id = ? AND delivered_at IS NULL
+                  AND change_type IN ({placeholders})
                 ORDER BY received_at, rowid
                 """,
-                (int(account_id), uid),
+                (int(account_id), uid, *NOTIFY_CHANGE_TYPES),
             ).fetchall()
 
         return [dict(row) for row in rows]
@@ -314,13 +404,15 @@ class ApprovalNotificationStore:
         uid = (get_bound_identity(account_id) or {}).get("dingtalk_user_id")
         if not uid:
             return 0
+        placeholders = self._notify_placeholders()
         with self._lock:
             row = self._conn.execute(
-                """
+                f"""
                 SELECT COUNT(*) AS count FROM approval_notifications
                 WHERE account_id = ? AND staff_id = ? AND delivered_at IS NULL
+                  AND change_type IN ({placeholders})
                 """,
-                (int(account_id), uid),
+                (int(account_id), uid, *NOTIFY_CHANGE_TYPES),
             ).fetchone()
 
         return int(row["count"] or 0) if row is not None else 0
@@ -386,7 +478,55 @@ class ApprovalNotifier:
 
         with self._lock:
             self._sessions[account_id] = session
-            return self._flush_summary_locked(account_id)
+            flushed = self._flush_summary_locked(account_id)
+
+        logger.info(
+            f"审批通知会话已登记 account_id={account_id} "
+            f"user_id={getattr(session, 'user_id', None)} "
+            f"补发未读汇总={flushed}"
+        )
+        return flushed
+
+    def is_session_registered(self, account_id: int) -> bool:
+        """当前账号是否有可用于实时推送的在线会话。"""
+        key = int(account_id or 0)
+
+        if key <= 0:
+            return False
+
+        with self._lock:
+            session = self._sessions.get(key)
+
+            if session is None:
+                return False
+
+            if not _session_can_send(session):
+                self._sessions.pop(key, None)
+                return False
+
+            return True
+
+    def unregister_session(
+        self,
+        account_id: int,
+        session: Any = None,
+    ) -> None:
+        """会话关闭时移除登记；传入 session 时只移除同一个对象。"""
+        key = int(account_id or 0)
+
+        if key <= 0:
+            return
+
+        with self._lock:
+            current = self._sessions.get(key)
+
+            if current is None:
+                return
+
+            if session is not None and current is not session:
+                return
+
+            self._sessions.pop(key, None)
 
     def _flush_summary_locked(self, account_id: int) -> int:
         session = self._sessions.get(account_id)
@@ -419,16 +559,34 @@ class ApprovalNotifier:
     def notify_approval_event(self, record: dict[str, Any]) -> int:
         """为所有匹配账号入队，并在有在线会话时立即推送。
 
+        只推送新的待审批任务（start）；finish/cancel 仅保留在事件库。
         返回成功实时推送的账号数量。没有会话的账号记录保留为未读，
-        等待下次调用监控工具时汇总补发。
+        等待下次登记会话时汇总补发。
         """
         staff_id = str(record.get("staff_id") or "").strip()
         event_id = str(record.get("event_id") or "").strip()
+        change_type = str(record.get("change_type") or "").strip()
+        is_new_task = record.get("is_new_task")
 
         if not staff_id or not event_id:
             return 0
 
+        if not should_notify_change(change_type, is_new_task):
+            logger.info(
+                f"审批通知跳过（非待审批提醒范围） event_id={event_id} "
+                f"staff_id={staff_id} change_type={change_type or '空'}"
+            )
+            return 0
+
         account_ids = self.store.accounts_for_staff(staff_id)
+
+        if not account_ids:
+            logger.info(
+                f"审批通知未匹配到接收账号 event_id={event_id} "
+                f"staff_id={staff_id} change_type={change_type}"
+            )
+            return 0
+
         delivered_count = 0
 
         with self._lock:
@@ -446,15 +604,34 @@ class ApprovalNotifier:
                     continue
 
                 if not inserted:
+                    logger.info(
+                        f"审批通知未新增（已存在或重复） account_id={account_id} "
+                        f"event_id={event_id} "
+                        f"task_id={record.get('task_id') or ''}"
+                    )
                     continue
+
+                logger.info(
+                    f"审批通知已入队 account_id={account_id} "
+                    f"event_id={event_id} change_type={change_type} "
+                    f"title={record.get('title') or ''}"
+                )
 
                 session = self._sessions.get(account_id)
 
                 if session is None:
+                    logger.info(
+                        f"审批通知保留未读（无在线会话） account_id={account_id} "
+                        f"event_id={event_id}"
+                    )
                     continue
 
                 if not _session_can_send(session):
                     self._sessions.pop(account_id, None)
+                    logger.info(
+                        f"审批通知保留未读（会话不可用） account_id={account_id} "
+                        f"event_id={event_id}"
+                    )
                     continue
 
                 event = build_approval_notification_event(
@@ -466,8 +643,18 @@ class ApprovalNotifier:
                 if self._send(session, event):
                     self.store.mark_delivered(account_id, [event_id])
                     delivered_count += 1
-                elif not _session_can_send(session):
-                    self._sessions.pop(account_id, None)
+                    logger.info(
+                        f"审批通知已实时推送 account_id={account_id} "
+                        f"user_id={getattr(session, 'user_id', None)} "
+                        f"event_id={event_id} text={event.get('text') or ''}"
+                    )
+                else:
+                    logger.warning(
+                        f"审批通知实时推送失败，保留未读 account_id={account_id} "
+                        f"event_id={event_id}"
+                    )
+                    if not _session_can_send(session):
+                        self._sessions.pop(account_id, None)
 
         return delivered_count
 
@@ -531,13 +718,53 @@ def get_unread_count(account_id: int) -> int:
         return 0
 
 
+def is_session_registered(account_id: int) -> bool:
+    try:
+        return get_notifier().is_session_registered(account_id)
+    except Exception:
+        logger.exception("查询审批通知会话登记状态失败")
+        return False
+
+
+def has_notification(
+    account_id: int,
+    staff_id: str,
+    process_instance_id: str,
+    task_id: str,
+    change_type: str = "start",
+) -> bool:
+    try:
+        return get_notifier().store.has_notification(
+            account_id,
+            staff_id,
+            process_instance_id,
+            task_id,
+            change_type,
+        )
+    except Exception:
+        logger.exception("查询审批通知记录失败")
+        return False
+
+
+def unregister_session(account_id: int, session: Any = None) -> None:
+    try:
+        get_notifier().unregister_session(account_id, session)
+    except Exception:
+        logger.exception("移除审批通知会话登记失败")
+
+
 __all__ = [
     "ApprovalNotificationStore",
     "ApprovalNotifier",
+    "NOTIFY_CHANGE_TYPES",
+    "should_notify_change",
     "build_approval_notification_event",
     "build_approval_summary_event",
     "get_notifier",
     "notify_approval_event",
     "register_session",
+    "unregister_session",
+    "is_session_registered",
+    "has_notification",
     "get_unread_count",
 ]

@@ -2,6 +2,7 @@
 
 import json
 import asyncio
+import logging
 import secrets
 import threading
 import time
@@ -13,6 +14,7 @@ from ding_talk_class.dingtalk_oauth import get_bound_identity
 from .approval_provider import ApprovalProvider
 from .work_order_provider import list_orders
 
+logger = logging.getLogger("agent_engine")
 _page_lock = threading.Lock()
 
 
@@ -49,8 +51,12 @@ def collect_approvals(uid, codes, days, auto_expand):
     future = asyncio.run_coroutine_threadsafe(provider.run(), dt._get_loop())
     try:
         return future.result(timeout=timeout)
-    except Exception:
+    except Exception as exc:
         future.cancel()
+        logger.warning(
+            f"钉钉待审批查询中断 user_id={uid} timeout={timeout}s "
+            f"error={exc}"
+        )
         return [], dict(success=False, complete=False, errors={"审批查询中断": 1})
 
 

@@ -1,10 +1,64 @@
 """只读查询钉钉审批。按模板和时间段分页，返回前只保留本人的运行中任务。"""
 
 import asyncio
+import logging
+import random
 import time
 from collections import Counter
 
 import httpx
+
+from config import (
+    DINGTALK_QPS_CONCURRENCY,
+    DINGTALK_QPS_MIN_INTERVAL_SECONDS,
+    DINGTALK_QPS_RETRY_BASE_SECONDS,
+    DINGTALK_QPS_RETRY_MAX,
+)
+
+
+logger = logging.getLogger("agent_engine")
+
+RETRYABLE_HTTP_STATUS = {408, 429, 500, 502, 503, 504}
+QPS_LIMIT_CODE = "Forbidden.AccessDenied.QpsLimitForAppkeyAndApi"
+
+
+def _is_qps_limited(exc: httpx.HTTPStatusError) -> bool:
+    """识别钉钉 QPS 流控：HTTP 403 + 特定业务错误码。"""
+    response = exc.response
+
+    if response is None or response.status_code != 403:
+        return False
+
+    try:
+        payload = response.json()
+    except Exception:
+        payload = None
+
+    if isinstance(payload, dict):
+        code = str(payload.get("code") or "")
+        if code == QPS_LIMIT_CODE or "QpsLimit" in code:
+            return True
+        message = str(payload.get("message") or "")
+        return "qps" in message.lower() or QPS_LIMIT_CODE in message
+
+    try:
+        text = response.text or ""
+    except Exception:
+        text = ""
+    return QPS_LIMIT_CODE in text or "QpsLimit" in text
+
+
+def _describe_failure(exc: Exception) -> str:
+    """把请求异常归类成可放入错误计数的短标签。"""
+    if isinstance(exc, httpx.HTTPStatusError):
+        if _is_qps_limited(exc):
+            return "QPS限流"
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.TransportError):
+        return "网络异常"
+    if isinstance(exc, ValueError):
+        return "响应异常"
+    return type(exc).__name__
 
 
 # 每次查询新建一个实例，模板、节点明细、错误计数和截止时间均属于本次查询。
@@ -12,7 +66,18 @@ import httpx
 class ApprovalProvider:
     """一次查询共用一个连接池，模板和实例查询共用并发上限。"""
 
-    def __init__(self, uid, codes, days, timeout, concurrency=4, auto_expand=True):
+    def __init__(
+        self,
+        uid,
+        codes,
+        days,
+        timeout,
+        concurrency=None,
+        auto_expand=True,
+        min_interval=None,
+        max_attempts=None,
+        retry_base_seconds=None,
+    ):
         if not uid or not 1 <= days <= 120:
             raise ValueError("缺少绑定身份或时间范围不正确")
         self.uid = uid
@@ -21,7 +86,36 @@ class ApprovalProvider:
         self.auto_expand = auto_expand
         self.scanned_days = 0
         self.timeout = max(1, timeout)
-        self.parallel = max(1, min(8, concurrency))
+        parallel = (
+            DINGTALK_QPS_CONCURRENCY
+            if concurrency is None
+            else concurrency
+        )
+        self.parallel = max(1, min(8, int(parallel)))
+        self.min_interval = max(
+            0.0,
+            float(
+                DINGTALK_QPS_MIN_INTERVAL_SECONDS
+                if min_interval is None
+                else min_interval
+            ),
+        )
+        self.max_attempts = max(
+            1,
+            int(DINGTALK_QPS_RETRY_MAX if max_attempts is None else max_attempts),
+        )
+        self.retry_base_seconds = max(
+            0.1,
+            float(
+                DINGTALK_QPS_RETRY_BASE_SECONDS
+                if retry_base_seconds is None
+                else retry_base_seconds
+            ),
+        )
+        self._pace_lock = asyncio.Lock()
+        self._next_request_at = 0.0
+        self.qps_failures = 0
+        self.used_todo_count = False
         self.items = {}
         self.errors = Counter()
         self.expected = None
@@ -30,10 +124,28 @@ class ApprovalProvider:
         self.instances = set()
         self.completed = 0
 
-    # 对网络传输异常和指定的暂时性 HTTP 错误最多尝试三次，其他 HTTP 错误直接上报。
+    async def _wait_rate_limit(self):
+        """按最小间隔控制请求起点，避免并发模板扫描瞬时打满 QPS。"""
+        if self.min_interval <= 0:
+            return
+
+        async with self._pace_lock:
+            now = time.monotonic()
+            wait = self._next_request_at - now
+            if wait > 0:
+                await asyncio.sleep(wait)
+            self._next_request_at = time.monotonic() + self.min_interval
+
+    def _retry_delay(self, attempt):
+        delay = min(30.0, self.retry_base_seconds * (2**attempt))
+        return delay + random.uniform(0, self.retry_base_seconds * 0.5)
+
+    # 对网络传输异常、暂时性 HTTP 错误和钉钉 QPS 403 做指数退避重试；
+    # 其他 403/4xx 直接上报，不盲目重试。
     async def request(self, method, path, **kwargs):
-        """仅用于读取接口。瞬时网络错误、限流和服务端异常最多重试两次。"""
-        for attempt in range(3):
+        """仅用于读取接口。瞬时网络错误、限流和服务端异常做有限次重试。"""
+        for attempt in range(self.max_attempts):
+            await self._wait_rate_limit()
             try:
                 response = await self.client.request(method, path, **kwargs)
                 response.raise_for_status()
@@ -42,15 +154,35 @@ class ApprovalProvider:
                     raise ValueError("响应缺少结果")
                 return data["result"]
             except httpx.HTTPStatusError as exc:
-                if (
-                    exc.response.status_code not in (408, 429, 500, 502, 503, 504)
-                    or attempt == 2
-                ):
+                qps_limited = _is_qps_limited(exc)
+                status_code = exc.response.status_code
+                retryable = (
+                    status_code in RETRYABLE_HTTP_STATUS or qps_limited
+                )
+                if not retryable or attempt >= self.max_attempts - 1:
                     raise
-            except httpx.TransportError:
-                if attempt == 2:
+                if qps_limited:
+                    self.qps_failures += 1
+                delay = self._retry_delay(attempt)
+                logger.warning(
+                    "钉钉审批接口请求受限，将重试 "
+                    f"path={path} status={status_code} "
+                    f"qps_limited={qps_limited} "
+                    f"attempt={attempt + 1}/{self.max_attempts} "
+                    f"sleep={delay:.2f}s"
+                )
+            except httpx.TransportError as exc:
+                if attempt >= self.max_attempts - 1:
                     raise
-            await asyncio.sleep(0.5 * 2**attempt)
+                delay = self._retry_delay(attempt)
+                logger.warning(
+                    "钉钉审批接口网络异常，将重试 "
+                    f"path={path} attempt={attempt + 1}/{self.max_attempts} "
+                    f"sleep={delay:.2f}s error={exc}"
+                )
+            await asyncio.sleep(delay)
+
+        raise RuntimeError("请求重试次数已用尽")
 
     # 指定模板或天数时只查局部范围，不能用本人全部待审批数判断局部明细是否齐全。
     async def discover(self):
@@ -59,6 +191,13 @@ class ApprovalProvider:
             return
         if self.auto_expand:
             await self.check_total()
+            # 本人待审批总数为 0 时无需再遍历模板，直接得到完整空结果。
+            if self.expected == 0:
+                self.used_todo_count = True
+                logger.info(
+                    f"钉钉待审批总数为 0，跳过模板遍历 user_id={self.uid}"
+                )
+                return
         await self.catalog()
 
     async def check_total(self):
@@ -71,8 +210,12 @@ class ApprovalProvider:
             if type(count) is not int or count < 0:
                 raise ValueError("数量格式异常")
             self.expected = count
-        except Exception:
+        except Exception as exc:
             self.errors["本人待审批总数未能核对"] += 1
+            logger.warning(
+                f"钉钉待审批总数核对失败 user_id={self.uid} "
+                f"reason={_describe_failure(exc)} error={exc}"
+            )
 
     async def catalog(self):
         # 模板的发起权限和审批权限不同。这里只取应用可见的模板编号，不返回企业模板清单。
@@ -99,8 +242,12 @@ class ApprovalProvider:
                 token = int(page.get("nextToken") or 0)
                 if not token:
                     break
-        except Exception:
+        except Exception as exc:
             self.errors["模板列表读取不完整"] += 1
+            logger.warning(
+                "钉钉审批模板列表读取失败 "
+                f"user_id={self.uid} reason={_describe_failure(exc)} error={exc}"
+            )
 
     async def detail(self, code, iid):
         detail = await self.request(
@@ -174,8 +321,13 @@ class ApprovalProvider:
                 self.instances.add(iid)
                 try:
                     await self.detail(code, iid)
-                except Exception:
-                    self.errors["实例详情读取失败"] += 1
+                except Exception as exc:
+                    self.errors[f"实例详情读取失败（{_describe_failure(exc)}）"] += 1
+                    logger.warning(
+                        "钉钉审批实例详情读取失败 "
+                        f"instance_id={iid} code={code} "
+                        f"reason={_describe_failure(exc)} error={exc}"
+                    )
             token = int(page.get("nextToken") or 0)
             if not token:
                 break
@@ -183,6 +335,9 @@ class ApprovalProvider:
 
     async def collect(self):
         await self.discover()
+        # 总数为 0 时已由 discover 判定没有待审批，不再遍历模板。
+        if self.expected == 0:
+            return
         end = int(time.time() * 1000)
         # 配置值控制首次回溯。本人总数无法核对时继续补查，明确指定的范围绝不扩大。
         remaining = 120 if self.auto_expand and not self.codes else self.days
@@ -195,8 +350,14 @@ class ApprovalProvider:
                 for code in queue:
                     try:
                         await self.scan(code, start, end)
-                    except Exception:
-                        self.errors["模板时间段查询失败"] += 1
+                    except Exception as exc:
+                        reason = _describe_failure(exc)
+                        self.errors[f"模板时间段查询失败（{reason}）"] += 1
+                        logger.warning(
+                            "钉钉审批模板时间段查询失败 "
+                            f"code={code} start={start} end={end} "
+                            f"reason={reason} error={exc}"
+                        )
 
             async with asyncio.TaskGroup() as group:
                 for _ in range(self.parallel):
@@ -210,6 +371,14 @@ class ApprovalProvider:
                 and len(self.items) == self.expected
                 and not self.errors
             ):
+                break
+            # 触发过 QPS 限流时不再扩大时间范围，避免请求量翻倍继续撞限流。
+            if self.qps_failures:
+                logger.warning(
+                    "钉钉审批查询触发过 QPS 限流，停止扩大时间范围 "
+                    f"user_id={self.uid} scanned_days={self.scanned_days} "
+                    f"qps_failures={self.qps_failures}"
+                )
                 break
 
     # 返回已核实的任务和覆盖信息。超时或总数不一致时，已查明细仍可展示，但必须提示未查全。
@@ -227,11 +396,18 @@ class ApprovalProvider:
                     await self.collect()
         except TimeoutError:
             self.errors["查询达到时间上限"] += 1
-        except Exception:
+            logger.warning(
+                f"钉钉审批查询达到时间上限 user_id={self.uid} "
+                f"timeout={self.timeout}s"
+            )
+        except Exception as exc:
             self.errors["钉钉接口连接失败"] += 1
+            logger.exception(
+                f"钉钉审批查询接口连接失败 user_id={self.uid} error={exc}"
+            )
         if self.expected is not None and len(self.items) != self.expected:
             self.errors["明细与本人待审批总数不一致"] += 1
-        if not self.templates and self.expected != 0:
+        if not self.templates and self.expected != 0 and not self.used_todo_count:
             self.errors["没有可查询模板"] += 1
         ok = bool(self.items or self.completed or self.expected is not None)
         return sorted(
@@ -247,7 +423,12 @@ class ApprovalProvider:
             "errors": dict(self.errors),
             "templateCount": len(self.templates),
             "visitedTemplates": len(self.visited),
-            "days": self.scanned_days,
+            "days": (
+                self.days
+                if self.used_todo_count and self.scanned_days == 0
+                else self.scanned_days
+            ),
+            "usedTodoCount": bool(self.used_todo_count),
             "expected": self.expected,
             "found": len(self.items),
             "scope": "指定模板" if self.codes else "应用可见模板",

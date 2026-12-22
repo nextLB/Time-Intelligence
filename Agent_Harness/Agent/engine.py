@@ -576,6 +576,27 @@ class AgentEngine:
                                 account=account,
                                 send=lambda event: _send_event(conn, event),
                             )
+
+                            # 先 connect 后绑定钉钉时，绑定完成后补登记当前会话，
+                            # 否则实时审批通知需要等到重连或调用监控工具才会登记。
+                            if (
+                                session is not None
+                                and request_type
+                                in (
+                                    "dingtalk_auth_status",
+                                    "dingtalk_auth_current",
+                                )
+                            ):
+                                try:
+                                    from ding_talk_class.ding_talk_approval_monitor import (
+                                        restore_approval_monitor,
+                                    )
+
+                                    restore_approval_monitor(session)
+                                except Exception:
+                                    logger.exception(
+                                        "钉钉登录后恢复审批通知登记失败"
+                                    )
                         except Exception:
                             logger.exception("处理钉钉登录请求失败")
                             _send_event(

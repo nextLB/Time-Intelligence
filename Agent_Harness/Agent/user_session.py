@@ -1689,5 +1689,13 @@ class UserSession:
     def close(self) -> None:
         self._cancel_pending_confirmations("会话关闭")
         self.receive_manager.abort("会话关闭")
+        try:
+            from ding_talk_class.ding_talk_approval_notifier import (
+                unregister_session,
+            )
+
+            unregister_session(self.account_id, self)
+        except Exception:
+            logger.exception("注销审批通知会话失败")
         self.alive = False
         self.messages.clear()

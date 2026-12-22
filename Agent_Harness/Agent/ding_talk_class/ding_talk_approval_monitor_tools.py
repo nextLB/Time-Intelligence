@@ -52,6 +52,29 @@ def _register_notification_session(session) -> int:
         return 0
 
 
+def _notification_status(session) -> dict:
+    """返回当前会话的审批通知登记状态，供模型如实汇报。"""
+    try:
+        from ding_talk_class import ding_talk_approval_notifier
+
+        account_id = int(getattr(session, "account_id", 0) or 0)
+
+        if account_id <= 0:
+            return {}
+
+        return {
+            "sessionRegistered": bool(
+                ding_talk_approval_notifier.is_session_registered(account_id)
+            ),
+            "unreadCount": int(
+                ding_talk_approval_notifier.get_unread_count(account_id)
+            ),
+        }
+    except Exception:
+        logger.exception("读取审批通知状态失败")
+        return {}
+
+
 def _session_account_and_user(session, user_id: str) -> tuple[int, str]:
     """从当前会话取 App 账号 ID，并解析实际钉钉 userId。"""
     uid = str(user_id or "").strip()
@@ -84,6 +107,11 @@ def dingtalk_start_approval_monitor(
 
     user_id 留空时使用当前账号保存的钉钉身份；user_name 仅用于日志
     和卡片展示。收到的事件会保存为可查询的资料。
+
+    监控开启且 App 已连接当前账号时，收到新的待审批任务（bpms_task_change
+    的 start 事件）会自动向 App 推送气泡实时提醒，不需要模型轮询；
+    App 未连接时通知保留未读，下次连接或调用监控工具后汇总为
+    “有 N 条新审批”。finish/cancel 事件只写入事件库，不弹窗。
     """
     session = current_session.get()
     account_id, uid = _session_account_and_user(session, user_id)
@@ -113,6 +141,7 @@ def dingtalk_start_approval_monitor(
 
     if isinstance(result, dict) and result.get("success"):
         _register_notification_session(session)
+        result["notification"] = _notification_status(session)
 
     return _json_result(result)
 
@@ -129,6 +158,9 @@ def dingtalk_list_approval_events(
     当用户询问“刚才/最近有没有新的审批”“有哪些新的审批提醒”
     “之前的审批记录/审批资料”等时调用。当前 App 账号只能查到它登记
     过的钉钉账号的事件资料；多个 App 账号的数据相互隔离。
+
+    实时提醒由后台自动推送，不需要调用本工具轮询；本工具用于查询
+    已保存的事件（含 start/finish/cancel）。
 
     参数说明：
     - user_id：钉钉 userId；留空时使用当前账号保存的钉钉身份，并查询
@@ -170,6 +202,7 @@ def dingtalk_list_approval_events(
 
     if isinstance(result, dict) and result.get("success"):
         _register_notification_session(session)
+        result["notification"] = _notification_status(session)
 
     return _json_result(result)
 
@@ -179,9 +212,9 @@ def dingtalk_stop_approval_monitor(user_id: str = "") -> str:
     """停止当前 App 账号某个钉钉账号的后续审批事件采集。
 
     只停止后续采集，已保存的历史资料仍然保留在事件库中，之后再次调用
-    dingtalk_start_approval_monitor 可以重新开启。由于钉钉 Stream SDK
-    没有停止接口，后台连接会保持到引擎进程结束，但这段时间该钉钉账号
-    的事件会被忽略。
+    dingtalk_start_approval_monitor 可以重新开启。停止后该钉钉账号的
+    新待审批也不再实时推送。由于钉钉 Stream SDK 没有停止接口，后台连接
+    会保持到引擎进程结束，但这段时间该钉钉账号的事件会被忽略。
     """
     session = current_session.get()
     account_id, uid = _session_account_and_user(session, user_id)
@@ -205,6 +238,7 @@ def dingtalk_stop_approval_monitor(user_id: str = "") -> str:
 
     if isinstance(result, dict) and result.get("success"):
         _register_notification_session(session)
+        result["notification"] = _notification_status(session)
 
     return _json_result(result)
 

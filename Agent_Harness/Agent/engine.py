@@ -527,7 +527,8 @@ class AgentEngine:
 
                     elif request_type.startswith("work_order_"):
                         try:
-                            from work_order_class.work_order_protocol import (
+                            # 客户端工单请求由协议层解析，创建、权限检查和状态变更交给工单服务。
+                            from monitor_class.work_order.work_order_protocol import (
                                 handle_work_order_request,
                             )
 

@@ -11,8 +11,8 @@ from langchain_core.tools import tool
 
 from config import FILE_UPLOAD_MANIFEST_NAME
 from tool_runtime import TOOL_DISPLAY_NAMES, current_session
-from work_order_class import work_order_notification
-from work_order_class.work_order_service import (
+from monitor_class.work_order import work_order_notification
+from monitor_class.work_order.work_order_service import (
     WorkOrderError,
     get_work_order_service,
 )
@@ -39,6 +39,7 @@ def _json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+# 工具参数可以指定工单负责人，实际操作人必须从发起调用的会话中读取。
 def _account_id(session: Any) -> int:
     try:
         return int(getattr(session, "account_id", 0) or 0)
@@ -70,6 +71,7 @@ def _manifest_uploads(files_dir: Path) -> list[dict[str, Any]]:
     return [item for item in uploads if isinstance(item, dict)] if isinstance(uploads, list) else []
 
 
+# 模型提供的是附件名，按当前会话的上传清单匹配原名或存储名，再按实际路径去重。
 def _resolve_conversation_attachments(
     session: Any,
     names: list[str] | None,
@@ -247,6 +249,7 @@ def work_order_update_status(
     return _json({"success": True, "workOrder": order})
 
 
+# 这里注册供模型调用的工单操作。跨来源只读查询 list_my_tasks 在 tools.py 单独注册。
 def register_work_order_tools(registry) -> None:
     for name, display_name in DISPLAY_NAMES.items():
         TOOL_DISPLAY_NAMES.setdefault(name, display_name)

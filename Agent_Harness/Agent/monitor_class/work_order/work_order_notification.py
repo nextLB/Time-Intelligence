@@ -80,6 +80,7 @@ async def _send_async(
     }
 
 
+# 创建工单后单独发送钉钉工作通知。通知失败时应先确认工单是否已经创建，避免重复建单。
 def send_work_order_notification(
     order: dict[str, Any],
     assignee: dict[str, Any] | None,
@@ -92,6 +93,7 @@ def send_work_order_notification(
         }
 
     dingtalk_user_id = str(assignee.get("dingtalkUserId") or "").strip()
+    # 负责人没有绑定钉钉时跳过通知，避免误发给其他账号。
     if not dingtalk_user_id:
         return {
             "success": False,

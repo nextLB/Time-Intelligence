@@ -14,8 +14,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from work_order_class import work_order_notification
-from work_order_class.work_order_service import (
+from monitor_class.work_order import work_order_notification
+from monitor_class.work_order.work_order_service import (
     WorkOrderError,
     get_work_order_service,
 )
@@ -52,6 +52,7 @@ def _error(send: Callable[[dict], Any], request_type: str, message: str) -> None
     })
 
 
+# 客户端内嵌传输的大小限制按单个附件解码后的字节数计算，与模型引用会话附件的入口不同。
 def _decode_attachments(
     items: Any,
     temp_dir: Path,
@@ -90,6 +91,7 @@ def _decode_attachments(
     return output
 
 
+# 引擎将请求和已登录账号分别传入。这里负责协议转换与响应，具体状态变更由工单服务校验。
 def handle_work_order_request(
     request: dict[str, Any],
     *,
@@ -98,6 +100,7 @@ def handle_work_order_request(
 ) -> None:
     """处理一条工单请求；永远向 send 回一个响应。"""
     request_type = str(request.get("type") or "")
+    # 操作者取自引擎传入的登录账号，不能以客户端请求中的负责人代替。
     account_id = _account_id(account)
 
     if account_id <= 0:

@@ -7,6 +7,8 @@ from collections import Counter
 import httpx
 
 
+# 每次查询新建一个实例，模板、节点明细、错误计数和截止时间均属于本次查询。
+# 调用方通过 run 获取结果，不能跨账号复用该实例。
 class ApprovalProvider:
     """一次查询共用一个连接池，模板和实例查询共用并发上限。"""
 
@@ -28,6 +30,7 @@ class ApprovalProvider:
         self.instances = set()
         self.completed = 0
 
+    # 对网络传输异常和指定的暂时性 HTTP 错误最多尝试三次，其他 HTTP 错误直接上报。
     async def request(self, method, path, **kwargs):
         """仅用于读取接口。瞬时网络错误、限流和服务端异常最多重试两次。"""
         for attempt in range(3):
@@ -49,6 +52,7 @@ class ApprovalProvider:
                     raise
             await asyncio.sleep(0.5 * 2**attempt)
 
+    # 指定模板或天数时只查局部范围，不能用本人全部待审批数判断局部明细是否齐全。
     async def discover(self):
         if self.codes:
             self.templates = dict.fromkeys(self.codes, "")
@@ -102,6 +106,7 @@ class ApprovalProvider:
         detail = await self.request(
             "GET", "/v1.0/workflow/processInstances", params={"processInstanceId": iid}
         )
+        # 审批实例仍在运行不代表轮到本人处理，还要逐个核对节点的执行人和状态。
         if detail.get("status") not in (None, "RUNNING"):
             return
         if not isinstance(detail.get("tasks"), list):
@@ -118,6 +123,7 @@ class ApprovalProvider:
                 continue
             from dingtalk_tools import _compact_form_values
 
+            # 同一审批实例可以包含多个任务节点。用实例号和任务号共同去重，保留不同节点。
             self.items[(iid, tid)] = {
                 "source": "approval",
                 "category": "待审批",
@@ -135,6 +141,7 @@ class ApprovalProvider:
                 ),
             }
 
+    # 按模板和时间段分页读取实例，再查详情确定当前处理人。分页标记重复时停止，避免死循环。
     async def scan(self, code, start, end):
         self.visited.add(code)
         seen = set()
@@ -205,6 +212,7 @@ class ApprovalProvider:
             ):
                 break
 
+    # 返回已核实的任务和覆盖信息。超时或总数不一致时，已查明细仍可展示，但必须提示未查全。
     async def run(self):
         from ding_talk_class import ding_talk_mcp_tools as api
 

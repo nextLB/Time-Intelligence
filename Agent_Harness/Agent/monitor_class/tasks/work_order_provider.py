@@ -2,7 +2,7 @@
 
 from contextlib import closing
 import sqlite3
-from work_order_class.work_order_service import (
+from monitor_class.work_order.work_order_service import (
     default_db_path,
     STATUS_PENDING,
     STATUS_IN_PROGRESS,
@@ -10,11 +10,14 @@ from work_order_class.work_order_service import (
 )
 
 
+# 输入为会话校验后的本地账号 ID 和状态筛选条件，返回统一格式的工单列表。
+# 库不存在时抛出 FileNotFoundError，由汇总层标记来源不可用，不能当作没有工单。
 def list_orders(account_id, status):
     path = default_db_path().resolve()
     if not path.exists():
         raise FileNotFoundError("工单库尚未初始化")
     result = []
+    # 用只读连接绕开工单服务的初始化建表逻辑。closing 保证读取结束后释放文件句柄。
     with closing(
         sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=4)
     ) as conn:
@@ -33,6 +36,7 @@ def list_orders(account_id, status):
             ),
         )
         for oid, title, priority, state, creator, assignee, updated in rows:
+            # 按当前需要操作的人分类。负责人接收和处理，创建人验收。派给他人且尚未完成的只算跟进。
             if assignee == account_id and state in (STATUS_PENDING, STATUS_IN_PROGRESS):
                 category = "待接收" if state == STATUS_PENDING else "待完成"
             elif creator == account_id and state == STATUS_COMPLETED:

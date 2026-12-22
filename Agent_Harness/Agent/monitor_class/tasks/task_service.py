@@ -16,16 +16,21 @@ from .work_order_provider import list_orders
 _page_lock = threading.Lock()
 
 
+# 从存活会话取得本地账号 ID 和绑定的钉钉 userId，未绑定时后者为空。
+# 会话无效或会话内两处账号不一致时抛出 PermissionError，调用方不得回退到默认账号。
 def identity(session):
     if session is None or not session.is_alive():
         raise PermissionError("请先登录并连接当前账号")
     aid = int(session.account_id)
     if aid <= 0 or int(session.account.get("account_id") or 0) != aid:
         raise PermissionError("当前登录账号无效")
+    # 工单按本地账号筛选，审批按其绑定的钉钉账号筛选。未绑定时仍可单独查询本地工单。
     binding = get_bound_identity(aid) or {}
     return aid, str(binding.get("dingtalk_user_id") or "").strip()
 
 
+# 把同步工具调用转交给钉钉事件循环，返回审批明细和覆盖情况。
+# 内部超时比外层等待少两秒，让查询有机会先整理已获取的结果和失败原因。
 def collect_approvals(uid, codes, days, auto_expand):
     import dingtalk_tools as dt
 
@@ -49,6 +54,8 @@ def collect_approvals(uid, codes, days, auto_expand):
         return [], dict(success=False, complete=False, errors={"审批查询中断": 1})
 
 
+# 首屏查询先汇总全部已查明细和分类统计，再由 query 切页。
+# legacy 表示兼容原审批工具的返回结构，综合待办无需携带审批表单内容。
 def _query(aid, uid, source, status, codes, days, legacy):
     from config import DINGTALK_PENDING_DAYS
 
@@ -86,6 +93,7 @@ def _query(aid, uid, source, status, codes, days, legacy):
             r["category"]
         ]
     )
+    # 某个来源失败时保留其他来源的结果，用 complete 标明是否查全，避免把查询失败当作零条。
     complete = all(v["complete"] for v in coverage.values())
     success = any(v["success"] for v in coverage.values())
     counts = Counter(r["category"] for r in rows)
@@ -121,6 +129,8 @@ def _query(aid, uid, source, status, codes, days, legacy):
     return rows, result
 
 
+# 统一入口返回 JSON 字符串。user_id 只用于校验，不能指定另一个查询对象。
+# days 为零时采用配置的初始天数，指定天数或模板时尊重调用方限定的范围。
 def query(
     source="all",
     status="pending",
@@ -156,6 +166,8 @@ def query(
         if not 0 <= days <= 120:
             raise ValueError("查询天数应为 1 到 120")
         codes = list(dict.fromkeys(c.strip() for c in (codes or []) if c.strip()))
+        # 每个会话只保留一份分页快照。新查询会替换旧快照，翻页不延长首次查询的有效期。
+        # 锁只保护快照读写，避免钉钉网络请求阻塞其他会话取页。
         if cursor:
             with _page_lock:
                 page = getattr(session, "_my_task_page", None)
@@ -168,6 +180,7 @@ def query(
             ):
                 raise PermissionError("翻页凭据无效或已过期，请重新查询")
             _, _, _, expires, rows, meta, offset, previous = page
+            # 续页沿用首次查询的范围和页大小，保证游标偏移量对应同一份结果。
             source, status, codes, days, limit = previous
         else:
             rows, meta = _query(aid, uid, source, status, codes, days, legacy)
@@ -185,8 +198,10 @@ def query(
                     cached, key=lambda x: x["workOrderId"]
                 ):
                     raise PermissionError("工单发生变化，请重新查询")
+        # 远程查询期间可能退出登录或重新绑定钉钉，返回数据前再次核对两种身份。
         if current_session.get() is not session or identity(session) != owner:
             raise PermissionError("查询期间账号或绑定发生变化，请重新查询")
+        # 仅明细按页截取，count 和 summary 仍统计整个已查结果，不能跨页累加。
         items = rows[offset : offset + limit]
         end = offset + len(items)
         token = secrets.token_urlsafe(18) if end < len(rows) else ""

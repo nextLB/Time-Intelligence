@@ -28,7 +28,7 @@ from dingtalk_tools import (
 from ding_talk_class.ding_talk_approval_monitor_tools import (
     register_approval_monitor_tools,
 )
-from work_order_class.work_order_tools import register_work_order_tools
+from monitor_class.work_order.work_order_tools import register_work_order_tools
 from tool_runtime import current_session
 from tools_registry import ToolRegistry
 from web_tools import fetch_page, web_search
@@ -415,7 +415,8 @@ def create_default_registry() -> ToolRegistry:
         registry.register(fetch_page, executor="local")
 
     register_approval_monitor_tools(registry)
-    from task_class.task_service import list_my_tasks
+    # 综合待办只读查询与工单操作工具分别注册，查询时无需创建或更新工单。
+    from monitor_class.tasks.task_service import list_my_tasks
     registry.register(list_my_tasks, executor="local")
     register_work_order_tools(registry)
 

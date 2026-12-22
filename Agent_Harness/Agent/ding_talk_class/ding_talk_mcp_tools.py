@@ -230,8 +230,9 @@ async def dingtalk_list_pending_approvals(
 ) -> dict[str, Any]:
     """只允许已登录的 Agent 会话查询绑定账号的待审批，默认自动发现模板。"""
     from config import DINGTALK_PENDING_DAYS, DINGTALK_QUERY_TIMEOUT
-    from task_class.task_service import identity
-    from task_class.approval_provider import ApprovalProvider
+    # 直接调用审批接口也要核对当前会话的绑定身份，不能用调用方传入的用户编号切换账号。
+    from monitor_class.tasks.task_service import identity
+    from monitor_class.tasks.approval_provider import ApprovalProvider
     from tool_runtime import current_session
 
     session = current_session.get()

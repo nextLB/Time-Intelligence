@@ -1,7 +1,7 @@
 """钉钉 OA 审批工具（引擎侧）。
 
 复用 ding_talk_class/ding_talk_mcp_tools.py 中已有的 async 工具函数，
-待审批只读查询由 task_class 统一处理，提交和执行审批继续使用原有接口。
+待审批只读查询由 monitor_class.tasks 统一处理，提交和执行审批继续使用原有接口。
 
 因为引擎的 ToolRegistry / LangGraph 工具节点是同步执行，
 这里用一条独立的后台事件循环线程桥接 async 调用：
@@ -354,7 +354,8 @@ def dingtalk_list_pending_approvals(
     limit 为每页 1 到 100 条，下一页传 next_cursor 到 cursor。
     complete=false 时必须说明覆盖不足。count 为已查明细总数，items 为本页。
     """
-    from task_class.task_service import query
+    # 保留原审批工具的参数和返回格式，复用统一查询的身份校验和分页逻辑。
+    from monitor_class.tasks.task_service import query
     return query(source="approval", user_id=user_id, codes=process_codes,
                  days=days, limit=limit, cursor=cursor, legacy=True)
 

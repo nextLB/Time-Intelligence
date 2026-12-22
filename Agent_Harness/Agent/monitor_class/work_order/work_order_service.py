@@ -50,6 +50,8 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+# 客户端协议和模型工具共用的工单服务，负责持久化、附件存储和状态流转。
+# 对外读取详情应使用带账号校验的入口，不能仅凭工单编号授予访问权。
 class WorkOrderService:
     """工单存储与业务操作。"""
 
@@ -292,6 +294,7 @@ class WorkOrderService:
             return None
         return self._row_to_order(row, with_children=True)
 
+    # 校验当前账号是否为创建人或负责人。详情展示和附件下载都需要检查工单归属。
     def get_work_order_for_account(
         self,
         work_order_id: str,
@@ -331,6 +334,8 @@ class WorkOrderService:
 
     # -------------------- 创建 / 更新 --------------------
 
+    # 工单记录、附件索引和操作历史通过数据库事务保存。
+    # 文件复制不受 SQLite 回滚保护，因此异常路径还需要清理本次创建的附件目录。
     def create_work_order(
         self,
         *,
@@ -501,6 +506,7 @@ class WorkOrderService:
             raise WorkOrderError("无权更新该工单")
 
         old = order["status"]
+        # 每项依次表示原状态、目标状态和操作角色。创建人可提前关闭工单，也可在完成后验收关闭。
         allowed = {
             (STATUS_PENDING, STATUS_IN_PROGRESS, "assignee"),
             (STATUS_PENDING, STATUS_CLOSED, "creator"),
@@ -512,6 +518,7 @@ class WorkOrderService:
             raise WorkOrderError("工单已经是该状态")
 
         role = None
+        # 状态转换必须同时满足流程规则和操作者角色，能查看工单并不代表可以执行任意操作。
         if (old, new_status, "assignee") in allowed and actor == assignee:
             role = "assignee"
         if (old, new_status, "creator") in allowed and actor == creator:
@@ -562,6 +569,7 @@ class WorkOrderService:
             raise WorkOrderError("工单状态更新后读取失败")
         return result
 
+    # 此方法只定位附件并检查路径范围，不接收账号参数。调用方须先校验工单访问权限。
     def resolve_attachment_path(
         self,
         work_order_id: str,

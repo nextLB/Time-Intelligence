@@ -2133,7 +2133,17 @@ void BackendController::onJsonLineReceived(
     }
 
     handleBackendEvent(line, m_ui, m_state);
-    updateDingTalkBindingLabel();
+    if (eventType == "logged_in" ||
+        eventType == "registered" ||
+        eventType == "connected") {
+        requestDingTalkBinding();
+    } else if (eventType == "logged_out") {
+        m_dingTalkBoundUserId.clear();
+        m_dingTalkBoundName.clear();
+        updateDingTalkBindingLabel();
+    } else {
+        updateDingTalkBindingLabel();
+    }
 
     // 事件处理完、BackendState 已更新后，再同步本地账号簿。
     if (eventType == "logged_in" ||
@@ -2246,14 +2256,29 @@ void BackendController::updateDingTalkBindingLabel()
     if (m_dingTalkAuthPollTimer.isActive()) {
         return;
     }
-    const QString userId = m_ui.dingtalkUserIdInput
-        ? m_ui.dingtalkUserIdInput->text().trimmed()
-        : QString();
     m_ui.dingtalkBindingLabel->setText(
-        userId.isEmpty()
+        m_dingTalkBoundUserId.isEmpty()
             ? QStringLiteral("钉钉账号：未绑定")
-            : QStringLiteral("钉钉账号：已绑定 userId %1").arg(userId)
+            : (m_dingTalkBoundName.isEmpty()
+                ? QStringLiteral("钉钉账号：已绑定 userId %1")
+                    .arg(m_dingTalkBoundUserId)
+                : QStringLiteral("钉钉账号：已绑定 %1（%2）")
+                    .arg(m_dingTalkBoundName, m_dingTalkBoundUserId))
     );
+}
+
+
+void BackendController::requestDingTalkBinding()
+{
+    if (!m_state.loggedIn) {
+        m_dingTalkBoundUserId.clear();
+        m_dingTalkBoundName.clear();
+        updateDingTalkBindingLabel();
+        return;
+    }
+    QJsonObject request;
+    request.insert("type", "dingtalk_auth_current");
+    sendRequest(request);
 }
 
 
@@ -2317,9 +2342,8 @@ void BackendController::handleDingTalkAuthEvent(const QJsonObject &event)
             m_dingTalkAuthState.clear();
             const QString userId = event.value("dingtalkUserId").toString();
             const QString name = event.value("name").toString();
-            if (m_ui.dingtalkUserIdInput && !userId.isEmpty()) {
-                m_ui.dingtalkUserIdInput->setText(userId);
-            }
+            m_dingTalkBoundUserId = userId;
+            m_dingTalkBoundName = name;
             if (m_ui.dingtalkBindingLabel) {
                 m_ui.dingtalkBindingLabel->setText(
                     name.isEmpty()
@@ -2359,8 +2383,23 @@ void BackendController::handleDingTalkAuthEvent(const QJsonObject &event)
     if (type == "dingtalk_auth_unbound") {
         m_dingTalkAuthPollTimer.stop();
         m_dingTalkAuthState.clear();
+        m_dingTalkBoundUserId.clear();
+        m_dingTalkBoundName.clear();
         if (m_ui.dingtalkUserIdInput) {
             m_ui.dingtalkUserIdInput->clear();
+        }
+        updateDingTalkBindingLabel();
+        return;
+    }
+
+    if (type == "dingtalk_auth_current_result") {
+        if (event.value("bound").toBool()) {
+            m_dingTalkBoundUserId =
+                event.value("dingtalkUserId").toString();
+            m_dingTalkBoundName = event.value("name").toString();
+        } else {
+            m_dingTalkBoundUserId.clear();
+            m_dingTalkBoundName.clear();
         }
         updateDingTalkBindingLabel();
     }

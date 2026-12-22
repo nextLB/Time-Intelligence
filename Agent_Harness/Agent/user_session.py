@@ -25,8 +25,6 @@ from config import (
     CLIENT_CONFIRM_TIMEOUT,
     CLIENT_TOOL_MAX_OUTPUT_CHARS,
     CLIENT_TOOL_TIMEOUT,
-    DINGTALK_ORIGINATOR_DEPT_ID,
-    DINGTALK_ORIGINATOR_USER_ID,
     HISTORY_ENABLED,
     HISTORY_ROOT_DIR,
     MAX_TOOL_ROUNDS,
@@ -54,6 +52,21 @@ from tools import get_default_registry
 
 
 logger = logging.getLogger("agent_engine")
+
+# 这些钉钉工具的参数带有“以谁的身份执行/查询谁的数据”的含义。
+# 参数留空时使用 OAuth 绑定身份；显式传入时也必须等于当前绑定身份，
+# 避免历史监控目标或旧配置 ID 被再次当作当前身份使用。
+_DINGTALK_BOUND_IDENTITY_ARGS = {
+    "dingtalk_submit_test_form_one": "originator_user_id",
+    "dingtalk_list_pending_approvals": "user_id",
+    "dingtalk_execute_approval_task": "actioner_user_id",
+    "dingtalk_submit_general_form": "originator_user_id",
+    "dingtalk_list_user_visible_approval_templates": "user_id",
+    "dingtalk_find_approval_form_by_name": "user_id",
+    "dingtalk_stop_approval_monitor": "user_id",
+    "dingtalk_start_approval_monitor": "user_id",
+    "dingtalk_list_approval_events": "user_id",
+}
 
 
 class AgentState(TypedDict):
@@ -100,10 +113,18 @@ class UserSession:
             )
         )
 
-        # 当前账号保存的默认钉钉身份；空值表示使用 config 默认。
-        self.dingtalk_user_id = str(
-            account.get("dingtalk_user_id") or ""
-        ).strip()
+        # 钉钉身份只认通过“钉钉登录”验证后的绑定，不再使用手动值或默认值。
+        self.dingtalk_user_id = ""
+        try:
+            from ding_talk_class.dingtalk_oauth import get_bound_identity
+
+            binding = get_bound_identity(self.account_id)
+            if binding is not None:
+                self.dingtalk_user_id = str(
+                    binding.get("dingtalk_user_id") or ""
+                ).strip()
+        except Exception:
+            logger.exception("读取钉钉登录绑定失败")
 
         try:
             self.dingtalk_dept_id = int(
@@ -313,19 +334,25 @@ class UserSession:
     # --------------------------------------------------------
 
     def resolve_dingtalk_user_id(self, explicit: str = "") -> str:
-        """按“显式参数 > 账号保存值 > config 默认值”解析 userId。"""
+        """解析 userId；只能使用显式参数或 OAuth 验证后的绑定身份。"""
         explicit = str(explicit or "").strip()
 
         if explicit:
             return explicit
 
-        if self.dingtalk_user_id:
-            return self.dingtalk_user_id
+        try:
+            from ding_talk_class.dingtalk_oauth import get_bound_identity
 
-        return DINGTALK_ORIGINATOR_USER_ID
+            binding = get_bound_identity(self.account_id)
+            if binding is not None:
+                return str(binding.get("dingtalk_user_id") or "").strip()
+        except Exception:
+            logger.exception("读取钉钉登录绑定失败")
+
+        return ""
 
     def resolve_dingtalk_dept_id(self, explicit: int = 0) -> int:
-        """按“显式参数 > 账号保存值 > config 默认值”解析部门 ID。"""
+        """按“显式参数 > 账号保存值”解析部门 ID，不再提供默认值。"""
         try:
             explicit = int(explicit or 0)
         except (TypeError, ValueError):
@@ -337,7 +364,7 @@ class UserSession:
         if self.dingtalk_dept_id > 0:
             return self.dingtalk_dept_id
 
-        return DINGTALK_ORIGINATOR_DEPT_ID
+        return 0
 
     def set_dingtalk_identity(
         self,
@@ -778,6 +805,36 @@ class UserSession:
         进程级工具本身拿不到 UserSession；需要向客户端弹窗确认或
         发送实时进度的工具可以通过 tool_runtime 取到它们。
         """
+        if name.startswith("dingtalk_"):
+            from ding_talk_class.dingtalk_oauth import get_bound_identity
+
+            binding = get_bound_identity(self.account_id)
+            if binding is None:
+                return json.dumps({
+                    "success": False,
+                    "need_dingtalk_login": True,
+                    "error": (
+                        "当前 App 账号未登录钉钉，只能使用 App 功能；"
+                        "请先在连接设置中点击“通过钉钉登录绑定”。"
+                    ),
+                }, ensure_ascii=False)
+
+            arg_name = _DINGTALK_BOUND_IDENTITY_ARGS.get(name)
+            if arg_name:
+                explicit_user_id = str(args.get(arg_name) or "").strip()
+                bound_user_id = str(
+                    binding.get("dingtalk_user_id") or ""
+                ).strip()
+                if explicit_user_id and explicit_user_id != bound_user_id:
+                    return json.dumps({
+                        "success": False,
+                        "need_bound_dingtalk_identity": True,
+                        "error": (
+                            "当前钉钉工具只能使用已绑定的钉钉身份，"
+                            "不能查询或操作其他钉钉账号。"
+                        ),
+                    }, ensure_ascii=False)
+
         session_token = current_session.set(self)
         call_token = current_tool_call_id.set(call_id)
 
@@ -1213,7 +1270,7 @@ class UserSession:
             logger.info(
                 f"user_id={self.user_id} 工具调用 "
                 f"name={name} executor={self.tools.executor_of(name)} "
-                f"args={args} result_len={len(result_text)}"
+                f"result_len={len(result_text)}"
             )
 
             tool_messages.append(

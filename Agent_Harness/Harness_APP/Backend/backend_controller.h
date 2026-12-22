@@ -160,6 +160,7 @@ private:
     void onDingTalkLoginClicked();
     void pollDingTalkLoginStatus();
     void updateDingTalkBindingLabel();
+    void requestDingTalkBinding();
     void handleDingTalkAuthEvent(const QJsonObject &event);
 
     // 认证请求统一入口：未连接时先建连并暂存请求。
@@ -324,6 +325,8 @@ private:
 
     PendingExport m_pendingExport;
     QString m_dingTalkAuthState;
+    QString m_dingTalkBoundUserId;
+    QString m_dingTalkBoundName;
     QTimer m_dingTalkAuthPollTimer;
 
     LocalToolExecutor m_localTools;         // 客户端工具执行器

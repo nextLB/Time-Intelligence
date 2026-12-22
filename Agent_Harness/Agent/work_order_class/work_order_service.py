@@ -149,12 +149,26 @@ class WorkOrderService:
             logger.exception("读取工单负责人账号列表失败")
             return []
 
+        try:
+            from ding_talk_class.dingtalk_oauth import list_bound_identities
+
+            bound_identities = list_bound_identities()
+        except Exception:
+            logger.exception("读取已验证的钉钉绑定失败")
+            bound_identities = {}
+
         return [
             {
                 "accountId": int(row["id"]),
                 "username": str(row["username"] or ""),
                 "email": str(row["email"] or ""),
-                "dingtalkUserId": str(row["dingtalk_user_id"] or ""),
+                # 只暴露通过“钉钉登录绑定”验证过的 userId，不再使用手填值。
+                "dingtalkUserId": str(
+                    (bound_identities.get(int(row["id"])) or {}).get(
+                        "dingtalk_user_id"
+                    )
+                    or ""
+                ),
                 "dingtalkDeptId": int(row["dingtalk_dept_id"] or 0),
             }
             for row in rows

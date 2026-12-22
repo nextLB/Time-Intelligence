@@ -22,7 +22,6 @@ from dingtalk_tools import (
     dingtalk_list_pending_approvals,
     dingtalk_list_user_visible_approval_templates,
     dingtalk_search_user_by_name,
-    dingtalk_set_identity,
     dingtalk_submit_general_form,
     dingtalk_submit_test_form_one,
 )
@@ -382,10 +381,6 @@ def create_default_registry() -> ToolRegistry:
         executor="local",
     )
     registry.register(
-        dingtalk_set_identity,
-        executor="local",
-    )
-    registry.register(
         dingtalk_search_user_by_name,
         executor="local",
     )
@@ -420,6 +415,8 @@ def create_default_registry() -> ToolRegistry:
         registry.register(fetch_page, executor="local")
 
     register_approval_monitor_tools(registry)
+    from task_class.task_service import list_my_tasks
+    registry.register(list_my_tasks, executor="local")
     register_work_order_tools(registry)
 
     return registry

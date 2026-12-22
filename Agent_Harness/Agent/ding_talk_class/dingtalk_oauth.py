@@ -53,6 +53,66 @@ def binding_db_path():
     return DATASETS_ROOT / "DingTalk" / "dingtalk_oauth.db"
 
 
+def get_bound_identity(account_id: int) -> dict[str, Any] | None:
+    """返回某个 App 账号通过 OAuth 验证并绑定的钉钉身份。"""
+    path = binding_db_path()
+    if not path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(
+            "file:" + str(path) + "?mode=ro",
+            uri=True,
+            timeout=5,
+        )
+        conn.row_factory = sqlite3.Row
+        try:
+            row = conn.execute(
+                """
+                SELECT account_id, dingtalk_user_id, union_id, user_name
+                FROM dingtalk_account_bindings
+                WHERE account_id = ?
+                """,
+                (int(account_id),),
+            ).fetchone()
+        finally:
+            conn.close()
+        return dict(row) if row is not None else None
+    except sqlite3.Error:
+        logger.exception("读取钉钉登录绑定失败")
+        return None
+
+
+def list_bound_identities() -> dict[int, dict[str, Any]]:
+    """返回所有通过 OAuth 验证过的 App账号 → 钉钉绑定。"""
+    path = binding_db_path()
+    if not path.exists():
+        return {}
+    try:
+        conn = sqlite3.connect(
+            "file:" + str(path) + "?mode=ro",
+            uri=True,
+            timeout=5,
+        )
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                """
+                SELECT account_id, dingtalk_user_id, union_id, user_name
+                FROM dingtalk_account_bindings
+                """
+            ).fetchall()
+        finally:
+            conn.close()
+        return {int(row["account_id"]): dict(row) for row in rows}
+    except sqlite3.Error:
+        logger.exception("读取钉钉登录绑定列表失败")
+        return {}
+
+
+def is_dingtalk_bound(account_id: int) -> bool:
+    return get_bound_identity(account_id) is not None
+
+
 def _binding_conn() -> sqlite3.Connection:
     path = binding_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -499,6 +559,21 @@ def handle_dingtalk_auth_request(
         })
     elif request_type == "dingtalk_auth_status":
         send(get_dingtalk_login_status(str(request.get("state") or "")))
+    elif request_type == "dingtalk_auth_current":
+        binding = get_bound_identity(account_id)
+        send({
+            "type": "dingtalk_auth_current_result",
+            "success": True,
+            "bound": binding is not None,
+            "dingtalkUserId": (
+                str(binding.get("dingtalk_user_id") or "")
+                if binding else ""
+            ),
+            "name": (
+                str(binding.get("user_name") or "")
+                if binding else ""
+            ),
+        })
     elif request_type == "dingtalk_auth_unbind":
         result = unbind_dingtalk(account_id)
         send({

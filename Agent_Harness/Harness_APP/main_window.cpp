@@ -1150,6 +1150,13 @@ void MainWindow::buildConnectionDialog()
         )
     );
 
+    // 钉钉身份只能通过“钉钉登录绑定”获得，不再显示或允许填写手动默认值。
+    dingtalkHintLabel->hide();
+    dingtalkUserIdLabel->hide();
+    dingtalkUserIdInput->hide();
+    dingtalkDeptIdLabel->hide();
+    dingtalkDeptIdInput->hide();
+
     auto *closeButton = new QPushButton(
         "关闭",
         m_connectionDialog
@@ -1182,14 +1189,9 @@ void MainWindow::buildConnectionDialog()
     grid->addWidget(loadKeyButton, 1, 0);
     grid->addWidget(connectButton, 1, 1);
     grid->addWidget(disconnectButton, 1, 2);
-    grid->addWidget(dingtalkHintLabel, 2, 0, 1, 3);
-    grid->addWidget(dingtalkUserIdLabel, 3, 0);
-    grid->addWidget(dingtalkUserIdInput, 3, 1, 1, 2);
-    grid->addWidget(dingtalkDeptIdLabel, 4, 0);
-    grid->addWidget(dingtalkDeptIdInput, 4, 1, 1, 2);
-    grid->addWidget(dingtalkBindingLabel, 5, 0, 1, 3);
-    grid->addWidget(dingtalkLoginButton, 6, 0, 1, 3);
-    grid->addWidget(connectionStatusLabel, 7, 0, 1, 3);
+    grid->addWidget(dingtalkBindingLabel, 2, 0, 1, 3);
+    grid->addWidget(dingtalkLoginButton, 3, 0, 1, 3);
+    grid->addWidget(connectionStatusLabel, 4, 0, 1, 3);
 
     layout->addWidget(titleLabel);
     layout->addLayout(grid);

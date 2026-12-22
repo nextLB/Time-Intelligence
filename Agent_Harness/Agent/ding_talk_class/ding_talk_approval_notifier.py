@@ -230,7 +230,10 @@ class ApprovalNotificationStore:
                 logger.exception("查询审批通知接收账号失败")
                 return []
 
-        return [int(row["account_id"]) for row in rows]
+        from ding_talk_class.dingtalk_oauth import list_bound_identities
+        bindings = list_bound_identities()
+        return [int(row["account_id"]) for row in rows
+                if bindings.get(row["account_id"], {}).get("dingtalk_user_id") == uid]
 
     def add_notification(
         self,
@@ -290,26 +293,34 @@ class ApprovalNotificationStore:
                 raise
 
     def unread_for_account(self, account_id: int) -> list[dict[str, Any]]:
+        from ding_talk_class.dingtalk_oauth import get_bound_identity
+        uid = (get_bound_identity(account_id) or {}).get("dingtalk_user_id")
+        if not uid:
+            return []
         with self._lock:
             rows = self._conn.execute(
                 """
                 SELECT * FROM approval_notifications
-                WHERE account_id = ? AND delivered_at IS NULL
+                WHERE account_id = ? AND staff_id = ? AND delivered_at IS NULL
                 ORDER BY received_at, rowid
                 """,
-                (int(account_id),),
+                (int(account_id), uid),
             ).fetchall()
 
         return [dict(row) for row in rows]
 
     def unread_count(self, account_id: int) -> int:
+        from ding_talk_class.dingtalk_oauth import get_bound_identity
+        uid = (get_bound_identity(account_id) or {}).get("dingtalk_user_id")
+        if not uid:
+            return 0
         with self._lock:
             row = self._conn.execute(
                 """
                 SELECT COUNT(*) AS count FROM approval_notifications
-                WHERE account_id = ? AND delivered_at IS NULL
+                WHERE account_id = ? AND staff_id = ? AND delivered_at IS NULL
                 """,
-                (int(account_id),),
+                (int(account_id), uid),
             ).fetchone()
 
         return int(row["count"] or 0) if row is not None else 0

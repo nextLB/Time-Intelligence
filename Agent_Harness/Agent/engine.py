@@ -1112,14 +1112,8 @@ class AgentEngine:
         else:
             model = model.strip()
 
-        account = self._apply_connect_dingtalk_identity(
-            conn,
-            request,
-            account,
-        )
-
-        if account is None:
-            return None
+        # 钉钉身份只能通过 OAuth 登录绑定（dingtalk_oauth.db）获得；
+        # connect 请求里的手动钉钉 userId / 部门 ID 不再写入账号。
 
         user_id = None
 
@@ -1193,6 +1187,12 @@ class AgentEngine:
                 "dingtalk_dept_id": new_session.dingtalk_dept_id,
             },
         )
+
+        try:
+            from ding_talk_class.ding_talk_approval_monitor import restore_approval_monitor
+            restore_approval_monitor(new_session)
+        except Exception:
+            logger.exception("恢复钉钉审批监听失败")
 
         try:
             conversations = new_session.list_history()

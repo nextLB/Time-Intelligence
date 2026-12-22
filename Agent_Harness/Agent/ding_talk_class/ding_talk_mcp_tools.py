@@ -224,132 +224,36 @@ async def get_instance_detail(
 
 @mcp.tool()
 async def dingtalk_list_pending_approvals(
-    user_id: str,
-    process_codes: list[str],
-    days: int = 120,
+    user_id: str = "",
+    process_codes: list[str] | None = None,
+    days: int = 0,
 ) -> dict[str, Any]:
-    """查询指定用户在指定审批模板中的待处理任务。
+    """只允许已登录的 Agent 会话查询绑定账号的待审批，默认自动发现模板。"""
+    from config import DINGTALK_PENDING_DAYS, DINGTALK_QUERY_TIMEOUT
+    from task_class.task_service import identity
+    from task_class.approval_provider import ApprovalProvider
+    from tool_runtime import current_session
 
-    流程：
-    1. 按 processCode 查询运行中的审批实例；
-    2. 获取每个实例详情；
-    3. 筛选 userId 等于指定用户且状态为 RUNNING 的任务。
-
-    注意：标准版只能查询传入的审批模板，不能自动发现企业全部模板。
-    days 最大为 120。
-
-    参数：
-        user_id: 要查询的钉钉 userId。
-        process_codes: 审批模板 processCode 列表。
-        days: 查询最近多少天的运行中实例，范围 1-120，默认 120。
-
-    返回：
-        success、count、items。
-    """
-    if not user_id.strip():
-        raise ValueError("user_id 不能为空")
-
-    if not process_codes:
-        raise ValueError("process_codes 不能为空")
-
-    if not 1 <= days <= 120:
-        raise ValueError("days 必须在 1 到 120 之间")
-
-    now_ms = int(time.time() * 1000)
-    start_ms = now_ms - days * 24 * 60 * 60 * 1000
-
-    items: list[dict[str, Any]] = []
-    seen_tasks: set[tuple[str, str]] = set()
-
-    for process_code in process_codes:
-        if not process_code.strip():
-            continue
-
-        next_token = 0
-
-        while True:
-            data = await dingtalk_request(
-                "POST",
-                "/v1.0/workflow/processes/instanceIds/query",
-                json={
-                    "processCode": process_code,
-                    "startTime": start_ms,
-                    "endTime": now_ms,
-                    "nextToken": next_token,
-                    "maxResults": 20,
-                    "statuses": ["RUNNING"],
-                },
-            )
-
-            result = data.get("result") or {}
-            instance_ids = result.get("list") or []
-
-            for instance_id in instance_ids:
-                detail = await get_instance_detail(str(instance_id))
-
-                tasks = detail.get("tasks") or []
-
-                for task in tasks:
-                    task_user_id = str(task.get("userId") or "")
-                    task_status = str(task.get("status") or "")
-                    task_id = str(task.get("taskId") or "")
-
-                    if task_user_id != user_id:
-                        continue
-
-                    if task_status != "RUNNING":
-                        continue
-
-                    unique_key = (str(instance_id), task_id)
-
-                    if unique_key in seen_tasks:
-                        continue
-
-                    seen_tasks.add(unique_key)
-
-                    items.append(
-                        {
-                            "processCode": process_code,
-                            "processInstanceId": str(instance_id),
-                            "taskId": task.get("taskId"),
-                            "taskStatus": task_status,
-                            "title": detail.get("title"),
-                            "instanceStatus": detail.get("status"),
-                            "originatorUserId": detail.get(
-                                "originatorUserId"
-                            ),
-                            "originatorDeptName": detail.get(
-                                "originatorDeptName"
-                            ),
-                            "processCreateTime": detail.get("createTime"),
-                            "taskCreateTime": task.get("createTime"),
-                            "formComponentValues": detail.get(
-                                "formComponentValues"
-                            )
-                            or [],
-                            "pcUrl": task.get("pcUrl"),
-                            "mobileUrl": task.get("mobileUrl"),
-                        }
-                    )
-
-            new_token = result.get("nextToken")
-
-            if new_token in (None, "", 0, "0"):
-                break
-
-            next_token = int(new_token)
-
-    items.sort(key=lambda item: str(item.get("taskCreateTime") or ""))
-
+    session = current_session.get()
+    try:
+        owner = identity(session)
+        uid = owner[1]
+        if not uid or (user_id.strip() and user_id.strip() != uid):
+            raise PermissionError("只允许查询已绑定的本人审批")
+        codes = [code.strip() for code in (process_codes or []) if code.strip()]
+        provider = ApprovalProvider(
+            uid, codes, days or DINGTALK_PENDING_DAYS, DINGTALK_QUERY_TIMEOUT,
+            auto_expand=not days,
+        )
+        items, coverage = await provider.run()
+        if identity(session) != owner:
+            raise PermissionError("绑定已变化，请重新查询")
+    except (ValueError, PermissionError) as exc:
+        return {"success": False, "error": str(exc)}
     return {
-        "success": True,
-        "count": len(items),
-        "items": items,
-        "scope": {
-            "userId": user_id,
-            "processCodes": process_codes,
-            "days": days,
-        },
+        "success": coverage["success"], "complete": coverage["complete"],
+        "items": items, "count": len(items), "coverage": coverage,
+        "scope": {"userId": uid, "processCodes": codes, "days": coverage["days"]},
     }
 
 

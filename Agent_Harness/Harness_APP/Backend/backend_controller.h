@@ -44,6 +44,7 @@ class QMimeData;
 class QProgressBar;
 class QWidget;
 class WorkOrderDialog;
+class MailboxDialog;
 
 
 // ============================================================
@@ -185,6 +186,9 @@ private:
     // ---------------- 历史会话动作 ----------------
     void onNewConversationClicked();
     void onWorkOrderClicked();
+    void onMailboxClicked();
+    void requestMailboxUnreadCount();
+    void updateMailboxBadge(int count);
     void onRefreshHistoryClicked();
     void onSaveConversationClicked();
     void onConversationSelected(QListWidgetItem *item);
@@ -343,6 +347,7 @@ private:
 
     LocalToolExecutor m_localTools;         // 客户端工具执行器
     WorkOrderDialog *m_workOrderDialog = nullptr; // App 内工单窗口
+    MailboxDialog *m_mailboxDialog = nullptr;     // 钉钉信箱窗口
 };
 
 #endif // BACKEND_CONTROLLER_H

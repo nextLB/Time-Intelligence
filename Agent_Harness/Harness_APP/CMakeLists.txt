@@ -100,6 +100,10 @@ qt_add_executable(main
     Backend/backend_approval_notification.h
     Backend/backend_work_order.cpp
     Backend/backend_work_order.h
+
+    # App 内钉钉信箱（审批提醒持久化消息）
+    Backend/backend_mailbox.cpp
+    Backend/backend_mailbox.h
     Backend/backend_renderer.cpp
     Backend/backend_renderer.h
     Backend/backend_controller.cpp

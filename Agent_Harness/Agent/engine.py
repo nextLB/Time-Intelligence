@@ -565,6 +565,29 @@ class AgentEngine:
                                 },
                             )
 
+                    elif request_type.startswith("mailbox_"):
+                        try:
+                            from monitor_class.mailbox.mailbox_protocol import (
+                                handle_mailbox_request,
+                            )
+
+                            handle_mailbox_request(
+                                request,
+                                account=account,
+                                send=lambda event: _send_event(conn, event),
+                            )
+                        except Exception:
+                            logger.exception("处理钉钉信箱请求失败")
+                            _send_event(
+                                conn,
+                                {
+                                    "type": "mailbox_error",
+                                    "request_type": request_type,
+                                    "success": False,
+                                    "message": "处理钉钉信箱请求失败",
+                                },
+                            )
+
                     elif request_type.startswith("dingtalk_auth_"):
                         try:
                             from ding_talk_class.dingtalk_oauth import (

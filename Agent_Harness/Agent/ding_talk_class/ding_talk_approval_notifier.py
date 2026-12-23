@@ -32,6 +32,7 @@ C++ 侧需要处理的两类 TCP JSONL 事件：
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
@@ -224,6 +225,43 @@ class ApprovalNotificationStore:
                 )
                 """
             )
+
+            # 钉钉信箱字段：read_at 记录用户是否已读（与气泡送达 delivered_at 分开），
+            # deleted_at 支持软删除。兼容旧库，已有历史记录初始视为已读。
+            columns = {
+                row[1]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(approval_notifications)"
+                )
+            }
+
+            if "read_at" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_notifications "
+                    "ADD COLUMN read_at REAL"
+                )
+                self._conn.execute(
+                    """
+                    UPDATE approval_notifications
+                    SET read_at = COALESCE(delivered_at, created_at)
+                    WHERE read_at IS NULL
+                    """
+                )
+
+            if "deleted_at" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_notifications "
+                    "ADD COLUMN deleted_at REAL"
+                )
+
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_approval_mailbox_account
+                ON approval_notifications (
+                    account_id, deleted_at, read_at, received_at
+                )
+                """
+            )
             self._conn.commit()
 
     def accounts_for_staff(self, staff_id: str) -> list[int]:
@@ -391,6 +429,7 @@ class ApprovalNotificationStore:
                 f"""
                 SELECT * FROM approval_notifications
                 WHERE account_id = ? AND staff_id = ? AND delivered_at IS NULL
+                  AND deleted_at IS NULL AND read_at IS NULL
                   AND change_type IN ({placeholders})
                 ORDER BY received_at, rowid
                 """,
@@ -410,6 +449,7 @@ class ApprovalNotificationStore:
                 f"""
                 SELECT COUNT(*) AS count FROM approval_notifications
                 WHERE account_id = ? AND staff_id = ? AND delivered_at IS NULL
+                  AND deleted_at IS NULL AND read_at IS NULL
                   AND change_type IN ({placeholders})
                 """,
                 (int(account_id), uid, *NOTIFY_CHANGE_TYPES),
@@ -446,6 +486,376 @@ class ApprovalNotificationStore:
                 )
                 self._conn.commit()
                 return max(0, int(cursor.rowcount or 0))
+            except sqlite3.Error:
+                try:
+                    self._conn.rollback()
+                except sqlite3.Error:
+                    pass
+                raise
+
+    # -------------------- 钉钉信箱 --------------------
+
+    @staticmethod
+    def _bound_dingtalk_user_id(account_id: int) -> str:
+        try:
+            from ding_talk_class.dingtalk_oauth import get_bound_identity
+
+            binding = get_bound_identity(int(account_id or 0)) or {}
+            return str(binding.get("dingtalk_user_id") or "").strip()
+        except Exception:
+            logger.exception("读取钉钉绑定身份失败")
+            return ""
+
+    @staticmethod
+    def _clean_event_ids(event_ids: Any) -> list[str]:
+        if isinstance(event_ids, str):
+            event_ids = [event_ids]
+
+        if not isinstance(event_ids, (list, tuple, set)):
+            return []
+
+        result: list[str] = []
+
+        for item in event_ids:
+            value = str(item or "").strip()
+            if value and value not in result:
+                result.append(value)
+
+        return result
+
+    @staticmethod
+    def _mailbox_row_to_item(
+        row: sqlite3.Row,
+        has_detail: bool = False,
+    ) -> dict[str, Any]:
+        received_at = float(row["received_at"] or 0)
+        change_type = str(row["change_type"] or "")
+        is_new_task = row["is_new_task"]
+
+        return {
+            "eventId": str(row["event_id"] or ""),
+            "title": str(row["title"] or ""),
+            "changeType": change_type,
+            "changeLabel": str(row["change_label"] or "")
+            or _change_label(
+                change_type,
+                None if is_new_task is None else bool(is_new_task),
+            ),
+            "staffId": str(row["staff_id"] or ""),
+            "processInstanceId": str(row["process_instance_id"] or ""),
+            "taskId": str(row["task_id"] or ""),
+            "isNewTask": (
+                None if is_new_task is None else bool(is_new_task)
+            ),
+            "receivedAt": received_at,
+            "receivedAtText": _format_received_at(received_at),
+            "read": row["read_at"] is not None,
+            "readAt": row["read_at"],
+            "deliveredAt": row["delivered_at"],
+            "hasDetail": bool(has_detail),
+        }
+
+    @staticmethod
+    def _event_row_to_record(row: sqlite3.Row) -> dict[str, Any]:
+        payload: Any = {}
+
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except (TypeError, ValueError):
+            payload = {}
+
+        detail = None
+
+        if row["detail_json"]:
+            try:
+                detail = json.loads(row["detail_json"])
+            except (TypeError, ValueError):
+                detail = None
+
+        is_new_task = row["is_new_task"]
+
+        return {
+            "event_id": row["event_id"],
+            "staff_id": row["staff_id"],
+            "change_type": row["change_type"],
+            "process_instance_id": row["process_instance_id"],
+            "task_id": row["task_id"],
+            "title": row["title"],
+            "process_code": row["process_code"],
+            "payload": payload,
+            "detail": detail,
+            "detail_error": row["detail_error"],
+            "active_task_count": int(row["active_task_count"] or 0),
+            "is_new_task": (
+                None if is_new_task is None else bool(is_new_task)
+            ),
+            "received_at": row["received_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def mailbox_unread_count(self, account_id: int) -> int:
+        """当前绑定钉钉账号的信箱未读数量。"""
+        return self.mailbox_total(account_id, unread_only=True)
+
+    def mailbox_total(
+        self,
+        account_id: int,
+        unread_only: bool = False,
+    ) -> int:
+        account = int(account_id or 0)
+        uid = self._bound_dingtalk_user_id(account)
+
+        if account <= 0 or not uid:
+            return 0
+
+        placeholders = self._notify_placeholders()
+        unread_clause = " AND read_at IS NULL" if unread_only else ""
+
+        with self._lock:
+            row = self._conn.execute(
+                f"""
+                SELECT COUNT(*) AS count
+                FROM approval_notifications
+                WHERE account_id = ?
+                  AND staff_id = ?
+                  AND deleted_at IS NULL
+                  AND change_type IN ({placeholders})
+                  {unread_clause}
+                """,
+                (account, uid, *NOTIFY_CHANGE_TYPES),
+            ).fetchone()
+
+        return int(row["count"] or 0) if row is not None else 0
+
+    def mailbox_items(
+        self,
+        account_id: int,
+        limit: int = 50,
+        offset: int = 0,
+        unread_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        account = int(account_id or 0)
+        uid = self._bound_dingtalk_user_id(account)
+
+        if account <= 0 or not uid:
+            return []
+
+        try:
+            limit = max(1, min(100, int(limit)))
+            offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            limit, offset = 50, 0
+
+        placeholders = self._notify_placeholders()
+        unread_clause = " AND n.read_at IS NULL" if unread_only else ""
+
+        with self._lock:
+            try:
+                rows = self._conn.execute(
+                    f"""
+                    SELECT n.*,
+                           CASE
+                               WHEN e.detail_json IS NOT NULL
+                                AND e.detail_json <> ''
+                               THEN 1 ELSE 0
+                           END AS has_detail
+                    FROM approval_notifications n
+                    LEFT JOIN approval_events e
+                        ON e.event_id = n.event_id
+                    WHERE n.account_id = ?
+                      AND n.staff_id = ?
+                      AND n.deleted_at IS NULL
+                      AND n.change_type IN ({placeholders})
+                      {unread_clause}
+                    ORDER BY n.received_at DESC, n.rowid DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (account, uid, *NOTIFY_CHANGE_TYPES, limit, offset),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                # 测试或独立库中可能还没有 approval_events 表。
+                rows = self._conn.execute(
+                    f"""
+                    SELECT n.*
+                    FROM approval_notifications n
+                    WHERE n.account_id = ?
+                      AND n.staff_id = ?
+                      AND n.deleted_at IS NULL
+                      AND n.change_type IN ({placeholders})
+                      {unread_clause}
+                    ORDER BY n.received_at DESC, n.rowid DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (account, uid, *NOTIFY_CHANGE_TYPES, limit, offset),
+                ).fetchall()
+
+        items: list[dict[str, Any]] = []
+
+        for row in rows:
+            keys = row.keys()
+            has_detail = (
+                bool(row["has_detail"])
+                if "has_detail" in keys
+                else False
+            )
+            items.append(self._mailbox_row_to_item(row, has_detail))
+
+        return items
+
+    def mailbox_detail(
+        self,
+        account_id: int,
+        event_id: str,
+    ) -> dict[str, Any] | None:
+        account = int(account_id or 0)
+        uid = self._bound_dingtalk_user_id(account)
+        event_key = str(event_id or "").strip()
+
+        if account <= 0 or not uid or not event_key:
+            return None
+
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM approval_notifications
+                WHERE account_id = ?
+                  AND event_id = ?
+                  AND staff_id = ?
+                  AND deleted_at IS NULL
+                LIMIT 1
+                """,
+                (account, event_key, uid),
+            ).fetchone()
+
+            if row is None:
+                return None
+
+            event_record = None
+
+            try:
+                event_row = self._conn.execute(
+                    "SELECT * FROM approval_events WHERE event_id = ?",
+                    (event_key,),
+                ).fetchone()
+            except sqlite3.OperationalError:
+                event_row = None
+
+            if event_row is not None:
+                event_record = self._event_row_to_record(event_row)
+
+        item = self._mailbox_row_to_item(
+            row,
+            has_detail=bool(
+                event_record is not None
+                and event_record.get("detail") is not None
+            ),
+        )
+
+        return {"item": item, "event": event_record}
+
+    def mark_mailbox_read(
+        self,
+        account_id: int,
+        event_ids: Any,
+    ) -> int:
+        account = int(account_id or 0)
+        uid = self._bound_dingtalk_user_id(account)
+        ids = self._clean_event_ids(event_ids)
+
+        if account <= 0 or not uid or not ids:
+            return 0
+
+        read_at = time.time()
+        updated = 0
+
+        with self._lock:
+            try:
+                for event_id in ids:
+                    cursor = self._conn.execute(
+                        """
+                        UPDATE approval_notifications
+                        SET read_at = ?
+                        WHERE account_id = ?
+                          AND staff_id = ?
+                          AND event_id = ?
+                          AND read_at IS NULL
+                          AND deleted_at IS NULL
+                        """,
+                        (read_at, account, uid, event_id),
+                    )
+                    updated += max(0, int(cursor.rowcount or 0))
+                self._conn.commit()
+                return updated
+            except sqlite3.Error:
+                try:
+                    self._conn.rollback()
+                except sqlite3.Error:
+                    pass
+                raise
+
+    def mark_mailbox_all_read(self, account_id: int) -> int:
+        account = int(account_id or 0)
+        uid = self._bound_dingtalk_user_id(account)
+
+        if account <= 0 or not uid:
+            return 0
+
+        read_at = time.time()
+
+        with self._lock:
+            try:
+                cursor = self._conn.execute(
+                    """
+                    UPDATE approval_notifications
+                    SET read_at = ?
+                    WHERE account_id = ?
+                      AND staff_id = ?
+                      AND read_at IS NULL
+                      AND deleted_at IS NULL
+                    """,
+                    (read_at, account, uid),
+                )
+                self._conn.commit()
+                return max(0, int(cursor.rowcount or 0))
+            except sqlite3.Error:
+                try:
+                    self._conn.rollback()
+                except sqlite3.Error:
+                    pass
+                raise
+
+    def delete_mailbox_items(
+        self,
+        account_id: int,
+        event_ids: Any,
+    ) -> int:
+        account = int(account_id or 0)
+        uid = self._bound_dingtalk_user_id(account)
+        ids = self._clean_event_ids(event_ids)
+
+        if account <= 0 or not uid or not ids:
+            return 0
+
+        deleted_at = time.time()
+        updated = 0
+
+        with self._lock:
+            try:
+                for event_id in ids:
+                    cursor = self._conn.execute(
+                        """
+                        UPDATE approval_notifications
+                        SET deleted_at = ?
+                        WHERE account_id = ?
+                          AND staff_id = ?
+                          AND event_id = ?
+                          AND deleted_at IS NULL
+                        """,
+                        (deleted_at, account, uid, event_id),
+                    )
+                    updated += max(0, int(cursor.rowcount or 0))
+                self._conn.commit()
+                return updated
             except sqlite3.Error:
                 try:
                     self._conn.rollback()

@@ -419,6 +419,78 @@ QJsonObject makeFileUploadCancelRequest(
 
 
 // ============================================================
+//  钉钉信箱请求构造器
+// ============================================================
+
+QJsonObject makeMailboxUnreadCountRequest()
+{
+    QJsonObject request;
+
+    request.insert("type", "mailbox_unread_count");
+    return request;
+}
+
+
+QJsonObject makeMailboxListRequest(
+    int limit,
+    int offset,
+    bool unreadOnly
+)
+{
+    QJsonObject request;
+
+    request.insert("type", "mailbox_list");
+    request.insert("limit", limit);
+    request.insert("offset", offset);
+    request.insert("unread_only", unreadOnly);
+
+    return request;
+}
+
+
+QJsonObject makeMailboxDetailRequest(const QString &eventId)
+{
+    QJsonObject request;
+
+    request.insert("type", "mailbox_detail");
+    request.insert("event_id", eventId);
+
+    return request;
+}
+
+
+QJsonObject makeMailboxMarkReadRequest(const QString &eventId)
+{
+    QJsonObject request;
+
+    request.insert("type", "mailbox_mark_read");
+    request.insert("event_id", eventId);
+
+    return request;
+}
+
+
+QJsonObject makeMailboxMarkAllReadRequest()
+{
+    QJsonObject request;
+
+    request.insert("type", "mailbox_mark_all_read");
+    return request;
+}
+
+
+QJsonObject makeMailboxDeleteRequest(const QString &eventId)
+{
+    QJsonObject request;
+
+    request.insert("type", "mailbox_delete");
+    request.insert("event_id", eventId);
+
+    return request;
+}
+
+
+// ============================================================
 //  二、BackendTransport 实现
 //
 // 这一层只处理字节流：

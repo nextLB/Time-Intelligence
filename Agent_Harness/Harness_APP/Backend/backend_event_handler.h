@@ -90,6 +90,9 @@ struct BackendState
     bool resetBusy = false;         // 忘记密码发码/重置进行中
     bool accountBusy = false;       // 改资料/改密码/退出进行中
 
+    // ---------------- 钉钉信箱 ----------------
+    int mailboxUnreadCount = 0;     // 当前账号绑定钉钉身份的信箱未读数
+
     // ---------------- 工具调用渲染 ----------------
     QHash<QString, ToolRenderState> toolBlocks; // call_id -> 工具块
     QString activeToolCallId;                   // 当前正在渲染的 call_id

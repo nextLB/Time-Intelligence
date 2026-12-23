@@ -243,4 +243,30 @@ QJsonObject makeFileUploadCancelRequest(
     const QString &uploadId
 );
 
+// ============================================================
+//  钉钉信箱（账号级请求：需先登录 App 账号，不依赖 sk-key）
+// ============================================================
+
+// mailbox_unread_count：查询当前绑定钉钉身份下的未读邮件数。
+QJsonObject makeMailboxUnreadCountRequest();
+
+// mailbox_list：查询信箱列表（limit 1-100，offset 偏移，unreadOnly 仅未读）。
+QJsonObject makeMailboxListRequest(
+    int limit = 50,
+    int offset = 0,
+    bool unreadOnly = false
+);
+
+// mailbox_detail：查询单封邮件详情（含表单字段）。
+QJsonObject makeMailboxDetailRequest(const QString &eventId);
+
+// mailbox_mark_read：标记单封邮件已读。
+QJsonObject makeMailboxMarkReadRequest(const QString &eventId);
+
+// mailbox_mark_all_read：全部标记已读。
+QJsonObject makeMailboxMarkAllReadRequest();
+
+// mailbox_delete：删除（软删除）单封邮件。
+QJsonObject makeMailboxDeleteRequest(const QString &eventId);
+
 #endif // BACKEND_TRANSPORT_H

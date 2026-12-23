@@ -486,6 +486,14 @@ MainWindow::MainWindow(QWidget *parent)
     workOrderButton->setCursor(Qt::PointingHandCursor);
     sidebarLayout->addWidget(workOrderButton);
 
+    // App 内钉钉信箱入口（未读数量通过按钮文本提示）
+    auto *mailboxButton = new QPushButton("钉钉信箱", sidebar);
+    mailboxButton->setObjectName("mailboxButton");
+    mailboxButton->setFixedHeight(36);
+    mailboxButton->setCursor(Qt::PointingHandCursor);
+    mailboxButton->setToolTip("查看钉钉审批提醒信箱");
+    sidebarLayout->addWidget(mailboxButton);
+
     // 历史标题 + 刷新 / 保存
     auto *historyHeaderRow = new QHBoxLayout();
 
@@ -1083,6 +1091,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_ui.newConversationButton = newConversationButton;
     m_ui.workOrderButton = workOrderButton;
+    m_ui.mailboxButton = mailboxButton;
     m_ui.refreshHistoryButton = refreshHistoryButton;
     m_ui.saveConversationButton = saveConversationButton;
     m_ui.currentConversationLabel = currentConversationLabel;

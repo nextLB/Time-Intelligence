@@ -61,6 +61,7 @@ struct BackendUiRefs {
     // 左侧历史会话栏
     QPushButton *newConversationButton = nullptr;
     QPushButton *workOrderButton = nullptr;
+    QPushButton *mailboxButton = nullptr;
     QPushButton *refreshHistoryButton = nullptr;
     QPushButton *saveConversationButton = nullptr;
     QLabel *currentConversationLabel = nullptr;

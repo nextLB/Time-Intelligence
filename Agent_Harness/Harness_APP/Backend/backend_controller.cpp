@@ -1,6 +1,7 @@
 #include "backend_controller.h"
 
 #include "backend_event_handler.h"
+#include "backend_mailbox.h"
 #include "backend_renderer.h"
 #include "backend_tools.h"
 #include "backend_work_order.h"
@@ -768,6 +769,15 @@ void BackendController::bindUi(const BackendUiRefs &refs)
         this,
         [this]() { onWorkOrderClicked(); }
     );
+
+    if (refs.mailboxButton) {
+        QObject::connect(
+            refs.mailboxButton,
+            &QPushButton::clicked,
+            this,
+            [this]() { onMailboxClicked(); }
+        );
+    }
 
     QObject::connect(
         refs.dingtalkLoginButton,
@@ -2396,6 +2406,22 @@ void BackendController::onJsonLineReceived(
         return;
     }
 
+    if (eventType.startsWith("mailbox_")) {
+        if (event.contains("unreadCount")) {
+            updateMailboxBadge(event.value("unreadCount").toInt(0));
+        }
+
+        if (eventType == "mailbox_error"
+            && event.value("need_dingtalk_login").toBool(false)) {
+            updateMailboxBadge(0);
+        }
+
+        if (m_mailboxDialog != nullptr) {
+            m_mailboxDialog->handleServerEvent(event);
+        }
+        return;
+    }
+
     if (eventType.startsWith("work_order_")) {
         if (m_workOrderDialog != nullptr) {
             m_workOrderDialog->handleServerEvent(event);
@@ -2455,10 +2481,16 @@ void BackendController::onJsonLineReceived(
         eventType == "registered" ||
         eventType == "connected") {
         requestDingTalkBinding();
+        requestMailboxUnreadCount();
     } else if (eventType == "logged_out") {
         m_dingTalkBoundUserId.clear();
         m_dingTalkBoundName.clear();
         updateDingTalkBindingLabel();
+        updateMailboxBadge(0);
+        if (m_mailboxDialog != nullptr) {
+            m_mailboxDialog->reset();
+            m_mailboxDialog->hide();
+        }
     } else {
         updateDingTalkBindingLabel();
     }
@@ -2535,6 +2567,13 @@ void BackendController::onJsonLineReceived(
         // 文件上传期间收到通用错误时，避免界面一直停在“上传中”。
         abortFileUpload("服务器返回错误", false);
 
+    } else if (eventType == "approval_notification" ||
+               eventType == "approval_notification_summary") {
+        requestMailboxUnreadCount();
+        if (m_mailboxDialog != nullptr && m_mailboxDialog->isVisible()) {
+            m_mailboxDialog->requestRefresh();
+        }
+
     } else if (eventType == "logged_out") {
         // 退出登录后保留账号记录，并回填上次使用的账号。
         abortFileUpload("连接已断开", false);
@@ -2571,6 +2610,60 @@ void BackendController::onWorkOrderClicked()
     m_workOrderDialog->show();
     m_workOrderDialog->raise();
     m_workOrderDialog->activateWindow();
+}
+
+
+void BackendController::onMailboxClicked()
+{
+    if (!m_state.loggedIn) {
+        return;
+    }
+
+    if (m_mailboxDialog == nullptr) {
+        m_mailboxDialog = new MailboxDialog(
+            m_ui.chatView != nullptr
+                ? m_ui.chatView->window()
+                : nullptr,
+            [this](const QJsonObject &request) {
+                sendRequest(request);
+            }
+        );
+        m_mailboxDialog->setModal(false);
+    }
+
+    m_mailboxDialog->show();
+    m_mailboxDialog->raise();
+    m_mailboxDialog->activateWindow();
+    m_mailboxDialog->requestRefresh();
+}
+
+
+void BackendController::requestMailboxUnreadCount()
+{
+    if (!m_state.loggedIn || !m_transport.isConnected()) {
+        updateMailboxBadge(0);
+        return;
+    }
+
+    sendRequest(makeMailboxUnreadCountRequest());
+}
+
+
+void BackendController::updateMailboxBadge(int count)
+{
+    if (count < 0) {
+        count = 0;
+    }
+
+    m_state.mailboxUnreadCount = count;
+
+    if (m_ui.mailboxButton) {
+        m_ui.mailboxButton->setText(
+            count > 0
+                ? QString("钉钉信箱 (%1)").arg(count)
+                : QStringLiteral("钉钉信箱")
+        );
+    }
 }
 
 
@@ -2677,6 +2770,10 @@ void BackendController::handleDingTalkAuthEvent(const QJsonObject &event)
                         : QString("钉钉账号：已绑定 %1（%2）").arg(name, userId)
                 );
             }
+            requestMailboxUnreadCount();
+            if (m_mailboxDialog != nullptr && m_mailboxDialog->isVisible()) {
+                m_mailboxDialog->requestRefresh();
+            }
             return;
         }
         if (status == "pending" || status == "processing") {
@@ -2715,6 +2812,13 @@ void BackendController::handleDingTalkAuthEvent(const QJsonObject &event)
             m_ui.dingtalkUserIdInput->clear();
         }
         updateDingTalkBindingLabel();
+        updateMailboxBadge(0);
+        if (m_mailboxDialog != nullptr) {
+            m_mailboxDialog->reset();
+            if (m_mailboxDialog->isVisible()) {
+                m_mailboxDialog->requestRefresh();
+            }
+        }
         return;
     }
 
@@ -2723,9 +2827,17 @@ void BackendController::handleDingTalkAuthEvent(const QJsonObject &event)
             m_dingTalkBoundUserId =
                 event.value("dingtalkUserId").toString();
             m_dingTalkBoundName = event.value("name").toString();
+            requestMailboxUnreadCount();
         } else {
             m_dingTalkBoundUserId.clear();
             m_dingTalkBoundName.clear();
+            updateMailboxBadge(0);
+            if (m_mailboxDialog != nullptr) {
+                m_mailboxDialog->reset();
+                if (m_mailboxDialog->isVisible()) {
+                    m_mailboxDialog->requestRefresh();
+                }
+            }
         }
         updateDingTalkBindingLabel();
     }
@@ -2748,6 +2860,12 @@ void BackendController::onTransportDisconnected()
 
     m_images.clear();
     m_files.clear();
+
+    updateMailboxBadge(0);
+    if (m_mailboxDialog != nullptr) {
+        m_mailboxDialog->reset();
+        m_mailboxDialog->hide();
+    }
 
     // errorOccurred 通常先于 disconnected 到达，
     // 这里避免重复弹“连接断开”提示。
@@ -2796,6 +2914,12 @@ void BackendController::onTransportError(const QString &message)
 
     m_images.clear();
     m_files.clear();
+
+    updateMailboxBadge(0);
+    if (m_mailboxDialog != nullptr) {
+        m_mailboxDialog->reset();
+        m_mailboxDialog->hide();
+    }
 
     setBackendUiUnauthenticated(m_ui, m_state);
 

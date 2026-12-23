@@ -576,7 +576,8 @@ static QString buildStyleSheet(const ThemeColors &c)
         }
 
         QDialog#profileDialog,
-        QDialog#resetPasswordDialog {
+        QDialog#resetPasswordDialog,
+        QDialog#mailboxDialog {
             background-color: {{windowBg}};
         }
 
@@ -696,6 +697,82 @@ static QString buildStyleSheet(const ThemeColors &c)
 
         QListWidget#conversationList:disabled {
             color: {{textMuted}};
+        }
+
+        /* ---------- 钉钉信箱 ---------- */
+
+        QLabel#mailboxTitle {
+            color: {{text}};
+            background-color: transparent;
+            font-size: 16px;
+            font-weight: 600;
+        }
+
+        QLabel#mailboxStatusLabel {
+            color: {{textMuted}};
+            background-color: transparent;
+            font-size: 12px;
+        }
+
+        QLabel#mailboxSectionLabel {
+            color: {{textSoft}};
+            background-color: transparent;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        QPushButton#mailboxRefreshButton,
+        QPushButton#mailboxMarkAllButton,
+        QPushButton#mailboxDeleteButton,
+        QPushButton#mailboxCloseButton {
+            color: {{textSoft}};
+            background-color: {{surfaceAlt}};
+            border: 1px solid {{border}};
+            border-radius: 8px;
+            padding: 4px 12px;
+        }
+
+        QPushButton#mailboxRefreshButton:hover,
+        QPushButton#mailboxMarkAllButton:hover,
+        QPushButton#mailboxDeleteButton:hover,
+        QPushButton#mailboxCloseButton:hover {
+            background-color: {{borderSoft}};
+        }
+
+        QPushButton#mailboxRefreshButton:disabled,
+        QPushButton#mailboxMarkAllButton:disabled,
+        QPushButton#mailboxDeleteButton:disabled,
+        QPushButton#mailboxCloseButton:disabled {
+            color: {{textMuted}};
+            background-color: {{surfaceAlt}};
+        }
+
+        QListWidget#mailboxList {
+            color: {{textSoft}};
+            background-color: {{surfaceBg}};
+            border: 1px solid {{borderSoft}};
+            border-radius: 10px;
+            outline: none;
+            padding: 4px;
+            font-size: 13px;
+        }
+
+        QListWidget#mailboxList::item {
+            background-color: transparent;
+            border: none;
+        }
+
+        QTextBrowser#mailboxDetailView {
+            color: {{textSoft}};
+            background-color: {{surfaceBg}};
+            border: 1px solid {{borderSoft}};
+            border-radius: 10px;
+            padding: 16px;
+            selection-background-color: {{selectionBg}};
+        }
+
+        QSplitter#mailboxSplitter::handle {
+            background-color: {{borderSoft}};
         }
 
         QFrame#sidebarSeparator {

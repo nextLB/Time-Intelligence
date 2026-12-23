@@ -55,7 +55,6 @@ private:
 
     void refreshItemDisplay(const QString &eventId);
     QListWidgetItem *findItemByEventId(const QString &eventId) const;
-    static QString itemDisplayText(const QJsonObject &item);
     static QString renderDetailHtml(
         const QJsonObject &item,
         const QJsonObject &detail,

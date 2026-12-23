@@ -1,8 +1,12 @@
 #include "backend_mailbox.h"
 
 #include "backend_transport.h"
+#include "ui_theme.h"
 
+#include <QAbstractItemView>
+#include <QColor>
 #include <QFont>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -10,18 +14,45 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QModelIndex>
+#include <QPainter>
+#include <QPen>
 #include <QPushButton>
+#include <QSplitter>
+#include <QStyle>
+#include <QStyleOptionViewItem>
+#include <QStyledItemDelegate>
 #include <QTextBrowser>
 #include <QVBoxLayout>
+#include <QWidget>
 
 #include <utility>
 
 
 namespace {
 
+enum MailboxItemRole
+{
+    EventIdRole = Qt::UserRole,
+    ReadRole,
+    TitleRole,
+    LabelRole,
+    TimeRole
+};
+
+
 QString escapeHtml(const QString &text)
 {
     return text.toHtmlEscaped();
+}
+
+
+QString escapeHtmlMultiline(const QString &text)
+{
+    QString escaped = text.toHtmlEscaped();
+    escaped.replace("\r\n", "\n");
+    escaped.replace("\n", "<br/>");
+    return escaped;
 }
 
 
@@ -67,6 +98,168 @@ QString nonEmptyText(const QJsonValue &value, const QString &fallback = "")
     return text.isEmpty() ? fallback : text;
 }
 
+
+// 类似 QQ 邮箱的邮件列表行：
+// 未读圆点 + 标题（未读加粗）+ 右侧时间 + 次行事件类型 + 底部分隔线。
+class MailboxItemDelegate final : public QStyledItemDelegate
+{
+public:
+    explicit MailboxItemDelegate(QObject *parent = nullptr)
+        : QStyledItemDelegate(parent)
+    {
+    }
+
+    QSize sizeHint(
+        const QStyleOptionViewItem &option,
+        const QModelIndex &index
+    ) const override
+    {
+        Q_UNUSED(option);
+        Q_UNUSED(index);
+        return QSize(260, 68);
+    }
+
+    void paint(
+        QPainter *painter,
+        const QStyleOptionViewItem &option,
+        const QModelIndex &index
+    ) const override
+    {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+
+        const ThemeColors &colors = themeColors(currentTheme());
+        const QRect rowRect = option.rect;
+        const bool selected =
+            (option.state & QStyle::State_Selected) != 0;
+        const bool hovered =
+            (option.state & QStyle::State_MouseOver) != 0;
+        const bool unread = !index.data(ReadRole).toBool();
+        const bool active = selected || hovered;
+
+        if (active) {
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(
+                QColor(selected ? colors.selectionBg : colors.surfaceAlt)
+            );
+            painter->drawRoundedRect(
+                QRectF(rowRect).adjusted(4, 1, -4, -1),
+                8,
+                8
+            );
+        }
+
+        const int left = rowRect.left() + 14;
+        const int right = rowRect.right() - 14;
+        const int dotSize = 8;
+        const int dotX = left;
+        const int titleLeft = left + dotSize + 8;
+        const int titleTop = rowRect.top() + 8;
+        const int titleHeight = 24;
+
+        if (unread) {
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(QColor(colors.accent));
+            painter->drawEllipse(
+                QRectF(dotX, titleTop + 8.0, dotSize, dotSize)
+            );
+        }
+
+        QFont titleFont = option.font;
+        titleFont.setPixelSize(14);
+        titleFont.setBold(unread);
+
+        QFont smallFont = option.font;
+        smallFont.setPixelSize(12);
+
+        const QString time = index.data(TimeRole).toString().trimmed();
+        const QFontMetrics timeMetrics(smallFont);
+        const int timeWidth = qMin(
+            130,
+            timeMetrics.horizontalAdvance(time) + 4
+        );
+        const int timeLeft = right - timeWidth;
+
+        if (!time.isEmpty()) {
+            painter->setFont(smallFont);
+            painter->setPen(
+                QColor(selected ? colors.textSoft : colors.textMuted)
+            );
+            painter->drawText(
+                QRect(timeLeft, titleTop, timeWidth, titleHeight),
+                Qt::AlignRight | Qt::AlignVCenter,
+                time
+            );
+        }
+
+        QString title = index.data(TitleRole).toString().trimmed();
+
+        if (title.isEmpty()) {
+            title = QStringLiteral("钉钉审批待办");
+        }
+
+        const int titleWidth = qMax(20, timeLeft - titleLeft - 8);
+        const QFontMetrics titleMetrics(titleFont);
+        const QString elidedTitle = titleMetrics.elidedText(
+            title,
+            Qt::ElideRight,
+            titleWidth
+        );
+
+        painter->setFont(titleFont);
+        painter->setPen(
+            QColor(
+                (unread || selected) ? colors.text : colors.textMuted
+            )
+        );
+        painter->drawText(
+            QRect(titleLeft, titleTop, titleWidth, titleHeight),
+            Qt::AlignLeft | Qt::AlignVCenter,
+            elidedTitle
+        );
+
+        const QString label = index.data(LabelRole).toString().trimmed();
+
+        if (!label.isEmpty()) {
+            const QFontMetrics smallMetrics(smallFont);
+            const int labelWidth = qMax(20, right - titleLeft);
+            const QString elidedLabel = smallMetrics.elidedText(
+                label,
+                Qt::ElideRight,
+                labelWidth
+            );
+
+            painter->setFont(smallFont);
+            painter->setPen(
+                QColor(
+                    (unread || selected)
+                        ? colors.textSoft
+                        : colors.textMuted
+                )
+            );
+            painter->drawText(
+                QRect(titleLeft, rowRect.top() + 34, labelWidth, 22),
+                Qt::AlignLeft | Qt::AlignVCenter,
+                elidedLabel
+            );
+        }
+
+        const int rowCount = index.model() != nullptr
+            ? index.model()->rowCount()
+            : 0;
+
+        if (index.row() + 1 < rowCount) {
+            painter->setPen(QPen(QColor(colors.borderSoft), 1));
+            painter->drawLine(
+                QPoint(rowRect.left() + 12, rowRect.bottom()),
+                QPoint(rowRect.right() - 12, rowRect.bottom())
+            );
+        }
+
+        painter->restore();
+    }
+};
+
 }
 
 
@@ -79,7 +272,7 @@ MailboxDialog::MailboxDialog(
 {
     setObjectName("mailboxDialog");
     setWindowTitle("钉钉信箱");
-    resize(1040, 720);
+    resize(1080, 740);
 
     auto *root = new QVBoxLayout(this);
 
@@ -104,28 +297,58 @@ MailboxDialog::MailboxDialog(
     topRow->addWidget(m_deleteButton);
     root->addLayout(topRow);
 
-    auto *columns = new QHBoxLayout();
-    root->addLayout(columns, 1);
+    auto *splitter = new QSplitter(Qt::Horizontal, this);
+    splitter->setObjectName("mailboxSplitter");
+    splitter->setChildrenCollapsible(false);
+    splitter->setHandleWidth(1);
 
-    auto *left = new QVBoxLayout();
-    columns->addLayout(left, 1);
-    left->addWidget(new QLabel("审批提醒邮件", this));
+    auto *leftWidget = new QWidget(splitter);
+    auto *left = new QVBoxLayout(leftWidget);
+    left->setContentsMargins(0, 0, 0, 0);
+    left->setSpacing(8);
 
-    m_messageList = new QListWidget(this);
+    auto *listHeader = new QLabel("审批提醒邮件", leftWidget);
+    listHeader->setObjectName("mailboxSectionLabel");
+    left->addWidget(listHeader);
+
+    m_messageList = new QListWidget(leftWidget);
     m_messageList->setObjectName("mailboxList");
-    m_messageList->setWordWrap(true);
+    m_messageList->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_messageList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_messageList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_messageList->setMouseTracking(true);
+    m_messageList->viewport()->setAttribute(Qt::WA_Hover, true);
+    m_messageList->setUniformItemSizes(true);
+    m_messageList->setSpacing(0);
+    m_messageList->setItemDelegate(
+        new MailboxItemDelegate(m_messageList)
+    );
     left->addWidget(m_messageList, 1);
 
-    auto *right = new QVBoxLayout();
-    columns->addLayout(right, 2);
-    right->addWidget(new QLabel("邮件详情", this));
+    auto *rightWidget = new QWidget(splitter);
+    auto *right = new QVBoxLayout(rightWidget);
+    right->setContentsMargins(0, 0, 0, 0);
+    right->setSpacing(8);
 
-    m_detailView = new QTextBrowser(this);
+    auto *detailHeader = new QLabel("邮件详情", rightWidget);
+    detailHeader->setObjectName("mailboxSectionLabel");
+    right->addWidget(detailHeader);
+
+    m_detailView = new QTextBrowser(rightWidget);
     m_detailView->setObjectName("mailboxDetailView");
     m_detailView->setOpenLinks(false);
+    m_detailView->setPlaceholderText("请选择一封邮件查看详情");
     right->addWidget(m_detailView, 1);
 
+    splitter->addWidget(leftWidget);
+    splitter->addWidget(rightWidget);
+    splitter->setStretchFactor(0, 0);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes(QList<int>{320, 700});
+    root->addWidget(splitter, 1);
+
     auto *closeButton = new QPushButton("关闭", this);
+    closeButton->setObjectName("mailboxCloseButton");
     root->addWidget(closeButton, 0, Qt::AlignRight);
 
     connect(refreshButton, &QPushButton::clicked, this, [this]() {
@@ -149,7 +372,7 @@ MailboxDialog::MailboxDialog(
             }
 
             const QString eventId =
-                item->data(Qt::UserRole).toString();
+                item->data(EventIdRole).toString();
 
             if (eventId.isEmpty()) {
                 return;
@@ -257,34 +480,6 @@ void MailboxDialog::handleServerEvent(const QJsonObject &event)
 }
 
 
-QString MailboxDialog::itemDisplayText(const QJsonObject &item)
-{
-    const QString title =
-        item.value("title").toString().trimmed().isEmpty()
-            ? QStringLiteral("钉钉审批待办")
-            : item.value("title").toString().trimmed();
-    const QString label = item.value("changeLabel").toString().trimmed();
-    const QString time = item.value("receivedAtText").toString().trimmed();
-    const bool read = item.value("read").toBool(false);
-
-    QString secondLine = label;
-
-    if (!time.isEmpty()) {
-        secondLine += secondLine.isEmpty()
-            ? time
-            : QString(" · ") + time;
-    }
-
-    const QString prefix = read ? QString("    ") : QString("● ");
-
-    if (secondLine.isEmpty()) {
-        return prefix + title;
-    }
-
-    return prefix + title + "\n    " + secondLine;
-}
-
-
 void MailboxDialog::refreshItemDisplay(const QString &eventId)
 {
     QListWidgetItem *item = findItemByEventId(eventId);
@@ -294,14 +489,15 @@ void MailboxDialog::refreshItemDisplay(const QString &eventId)
     }
 
     const QJsonObject meta = m_items.value(eventId);
-    const bool read = meta.value("read").toBool(false);
 
-    item->setText(itemDisplayText(meta));
+    item->setData(ReadRole, meta.value("read").toBool(false));
+    item->setData(TitleRole, meta.value("title").toString());
+    item->setData(LabelRole, meta.value("changeLabel").toString());
+    item->setData(TimeRole, meta.value("receivedAtText").toString());
 
-    QFont font = item->font();
-    font.setBold(!read);
-    item->setFont(font);
-    item->setData(Qt::UserRole, eventId);
+    if (m_messageList != nullptr) {
+        m_messageList->viewport()->update();
+    }
 }
 
 
@@ -317,7 +513,7 @@ QListWidgetItem *MailboxDialog::findItemByEventId(
         QListWidgetItem *item = m_messageList->item(index);
 
         if (item != nullptr
-            && item->data(Qt::UserRole).toString() == eventId) {
+            && item->data(EventIdRole).toString() == eventId) {
             return item;
         }
     }
@@ -351,12 +547,13 @@ void MailboxDialog::applyList(const QJsonObject &event)
 
         m_items.insert(eventId, item);
 
-        auto *listItem = new QListWidgetItem(itemDisplayText(item));
-        listItem->setData(Qt::UserRole, eventId);
+        auto *listItem = new QListWidgetItem();
 
-        QFont font = listItem->font();
-        font.setBold(!item.value("read").toBool(false));
-        listItem->setFont(font);
+        listItem->setData(EventIdRole, eventId);
+        listItem->setData(ReadRole, item.value("read").toBool(false));
+        listItem->setData(TitleRole, item.value("title").toString());
+        listItem->setData(LabelRole, item.value("changeLabel").toString());
+        listItem->setData(TimeRole, item.value("receivedAtText").toString());
         listItem->setToolTip(item.value("title").toString());
 
         if (m_messageList != nullptr) {
@@ -364,8 +561,14 @@ void MailboxDialog::applyList(const QJsonObject &event)
         }
     }
 
+    if (m_messageList != nullptr) {
+        m_messageList->viewport()->update();
+    }
+
     const int unread = event.value("unreadCount").toInt(0);
-    const int total = event.value("total").toInt(items.size());
+    const int total = event.value("total").toInt(
+        static_cast<int>(items.size())
+    );
     const QString staffName = event.value("staffName").toString().trimmed();
 
     QString status;
@@ -402,44 +605,163 @@ QString MailboxDialog::renderDetailHtml(
     bool detailPending
 )
 {
-    QString html;
-    const QString title =
-        detail.value("title").toString().trimmed().isEmpty()
-            ? nonEmptyText(item.value("title"), "钉钉审批待办")
-            : detail.value("title").toString().trimmed();
+    const ThemeColors &colors = themeColors(currentTheme());
 
-    html += QString("<h3>%1</h3>").arg(escapeHtml(title));
-
-    auto addLine = [&html](const QString &label, const QString &value) {
-        if (!value.trimmed().isEmpty()) {
-            html += QString("<p><b>%1：</b>%2</p>")
-                .arg(escapeHtml(label), escapeHtml(value));
+    auto metaRow = [&colors](
+        const QString &label,
+        const QString &value
+    ) -> QString {
+        if (value.trimmed().isEmpty()) {
+            return QString();
         }
+
+        return QString(
+            "<tr>"
+            "<td width=\"96\" valign=\"top\" "
+            "style=\"padding:4px 10px 4px 0; color:%1; font-size:12px;\">"
+            "%2"
+            "</td>"
+            "<td valign=\"top\" "
+            "style=\"padding:4px 0; color:%3; font-size:12px;\">"
+            "%4"
+            "</td>"
+            "</tr>"
+        ).arg(
+            colors.textMuted,
+            escapeHtml(label),
+            colors.textSoft,
+            escapeHtmlMultiline(value)
+        );
     };
 
-    addLine("事件", nonEmptyText(item.value("changeLabel")));
-    addLine("接收时间", nonEmptyText(item.value("receivedAtText")));
-    addLine("监控账号", nonEmptyText(item.value("staffId")));
-    addLine("实例 ID", nonEmptyText(item.value("processInstanceId")));
-    addLine("任务 ID", nonEmptyText(item.value("taskId")));
+    QString html;
+
+    const QString itemTitle = nonEmptyText(
+        item.value("title"),
+        "钉钉审批待办"
+    );
+    const QString detailTitle = nonEmptyText(detail.value("title"));
+
+    const QString title = detailTitle.isEmpty()
+        ? itemTitle
+        : detailTitle;
+    const QString label = nonEmptyText(item.value("changeLabel"));
+    const QString receivedAt = nonEmptyText(
+        item.value("receivedAtText")
+    );
+
+    html += QString(
+        "<div style=\"font-size:19px; font-weight:600; color:%1;\">"
+        "%2"
+        "</div>"
+    ).arg(colors.text, escapeHtml(title));
+
+    QString subline;
+
+    if (!label.isEmpty()) {
+        subline += QString(
+            "<span style=\"color:%1; font-weight:600;\">%2</span>"
+        ).arg(colors.accent, escapeHtml(label));
+    }
+
+    if (!receivedAt.isEmpty()) {
+        if (!subline.isEmpty()) {
+            subline += "&nbsp;&nbsp;·&nbsp;&nbsp;";
+        }
+
+        subline += QString(
+            "<span style=\"color:%1;\">%2</span>"
+        ).arg(colors.textMuted, escapeHtml(receivedAt));
+    }
+
+    if (!subline.isEmpty()) {
+        html += QString(
+            "<div style=\"margin-top:6px; font-size:12px;\">%1</div>"
+        ).arg(subline);
+    }
+
+    QString metaHtml;
+
+    metaHtml += metaRow("监控账号", nonEmptyText(item.value("staffId")));
+    metaHtml += metaRow(
+        "实例 ID",
+        nonEmptyText(item.value("processInstanceId"))
+    );
+    metaHtml += metaRow("任务 ID", nonEmptyText(item.value("taskId")));
+
+    if (!metaHtml.isEmpty()) {
+        html += "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" "
+                "style=\"margin-top:12px; border-collapse:collapse;\">";
+        html += metaHtml;
+        html += "</table>";
+    }
 
     if (!detail.isEmpty()) {
-        html += "<hr/>";
+        html += QString(
+            "<div style=\"margin-top:12px; font-size:12px; color:%1;\">"
+            "────────────────────────────────────────"
+            "</div>"
+        ).arg(colors.borderSoft);
 
-        addLine("审批状态", nonEmptyText(detail.value("statusLabel")));
-        addLine("审批结果", nonEmptyText(detail.value("resultLabel")));
-        addLine("发起人", nonEmptyText(detail.value("originatorUserId")));
-        addLine("发起部门", nonEmptyText(detail.value("originatorDeptName")));
-        addLine("创建时间", nonEmptyText(detail.value("createTime")));
-        addLine("完成时间", nonEmptyText(detail.value("finishTime")));
+        QString detailMeta;
+
+        detailMeta += metaRow(
+            "审批状态",
+            nonEmptyText(detail.value("statusLabel"))
+        );
+        detailMeta += metaRow(
+            "审批结果",
+            nonEmptyText(detail.value("resultLabel"))
+        );
+        detailMeta += metaRow(
+            "发起人",
+            nonEmptyText(detail.value("originatorUserId"))
+        );
+        detailMeta += metaRow(
+            "发起部门",
+            nonEmptyText(detail.value("originatorDeptName"))
+        );
+        detailMeta += metaRow(
+            "创建时间",
+            nonEmptyText(detail.value("createTime"))
+        );
+        detailMeta += metaRow(
+            "完成时间",
+            nonEmptyText(detail.value("finishTime"))
+        );
+
+        if (!detailMeta.isEmpty()) {
+            html += "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" "
+                    "style=\"margin-top:8px; border-collapse:collapse;\">";
+            html += detailMeta;
+            html += "</table>";
+        }
+
+        const QString cellBorder = QString(
+            "border:1px solid %1;"
+        ).arg(colors.tableBorder);
 
         const QJsonArray formValues =
             detail.value("formComponentValues").toArray();
 
         if (!formValues.isEmpty()) {
-            html += "<h4>表单字段</h4>";
-            html += "<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">";
-            html += "<tr><th>字段</th><th>值</th></tr>";
+            html += QString(
+                "<div style=\"margin-top:16px; margin-bottom:6px; "
+                "font-size:14px; font-weight:600; color:%1;\">"
+                "表单字段"
+                "</div>"
+            ).arg(colors.text);
+
+            html += "<table width=\"100%\" cellspacing=\"0\" "
+                    "cellpadding=\"7\" style=\"border-collapse:collapse;\">";
+            html += QString(
+                "<tr>"
+                "<td width=\"120\" style=\"background-color:%1; "
+                "color:%2; font-weight:600; font-size:12px; %3\">字段</td>"
+                "<td style=\"background-color:%1; "
+                "color:%2; font-weight:600; font-size:12px; %3\">值</td>"
+                "</tr>"
+            ).arg(colors.tableHeaderBg, colors.text, cellBorder);
 
             for (const QJsonValue &value : formValues) {
                 if (!value.isObject()) {
@@ -448,12 +770,27 @@ QString MailboxDialog::renderDetailHtml(
 
                 const QJsonObject field = value.toObject();
                 const QString name = nonEmptyText(field.value("name"));
-                const QString fieldValue =
-                    nonEmptyText(field.value("value"));
+                const QString fieldValue = nonEmptyText(
+                    field.value("value"),
+                    "—"
+                );
 
                 html += QString(
-                    "<tr><td>%1</td><td>%2</td></tr>"
-                ).arg(escapeHtml(name), escapeHtml(fieldValue));
+                    "<tr>"
+                    "<td valign=\"top\" style=\"color:%1; font-size:12px; %2\">"
+                    "<b>%3</b>"
+                    "</td>"
+                    "<td valign=\"top\" style=\"color:%4; font-size:12px; %2\">"
+                    "%5"
+                    "</td>"
+                    "</tr>"
+                ).arg(
+                    colors.textSoft,
+                    cellBorder,
+                    escapeHtml(name),
+                    colors.textSoft,
+                    escapeHtmlMultiline(fieldValue)
+                );
             }
 
             html += "</table>";
@@ -462,9 +799,27 @@ QString MailboxDialog::renderDetailHtml(
         const QJsonArray tasks = detail.value("tasks").toArray();
 
         if (!tasks.isEmpty()) {
-            html += "<h4>审批任务</h4>";
-            html += "<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">";
-            html += "<tr><th>任务 ID</th><th>状态</th><th>结果</th><th>创建时间</th></tr>";
+            html += QString(
+                "<div style=\"margin-top:16px; margin-bottom:6px; "
+                "font-size:14px; font-weight:600; color:%1;\">"
+                "审批任务"
+                "</div>"
+            ).arg(colors.text);
+
+            html += "<table width=\"100%\" cellspacing=\"0\" "
+                    "cellpadding=\"7\" style=\"border-collapse:collapse;\">";
+            html += QString(
+                "<tr>"
+                "<td style=\"background-color:%1; color:%2; "
+                "font-weight:600; font-size:12px; %3\">任务 ID</td>"
+                "<td style=\"background-color:%1; color:%2; "
+                "font-weight:600; font-size:12px; %3\">状态</td>"
+                "<td style=\"background-color:%1; color:%2; "
+                "font-weight:600; font-size:12px; %3\">结果</td>"
+                "<td style=\"background-color:%1; color:%2; "
+                "font-weight:600; font-size:12px; %3\">创建时间</td>"
+                "</tr>"
+            ).arg(colors.tableHeaderBg, colors.text, cellBorder);
 
             for (const QJsonValue &value : tasks) {
                 if (!value.isObject()) {
@@ -474,27 +829,42 @@ QString MailboxDialog::renderDetailHtml(
                 const QJsonObject task = value.toObject();
 
                 html += QString(
-                    "<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td></tr>"
+                    "<tr>"
+                    "<td style=\"color:%1; font-size:12px; %2\">%3</td>"
+                    "<td style=\"color:%1; font-size:12px; %2\">%4</td>"
+                    "<td style=\"color:%1; font-size:12px; %2\">%5</td>"
+                    "<td style=\"color:%1; font-size:12px; %2\">%6</td>"
+                    "</tr>"
                 ).arg(
-                    escapeHtml(nonEmptyText(task.value("taskId"))),
-                    escapeHtml(nonEmptyText(task.value("statusLabel"))),
-                    escapeHtml(nonEmptyText(task.value("resultLabel"))),
-                    escapeHtml(nonEmptyText(task.value("createTime")))
+                    colors.textSoft,
+                    cellBorder,
+                    escapeHtml(nonEmptyText(task.value("taskId"), "—")),
+                    escapeHtml(nonEmptyText(task.value("statusLabel"), "—")),
+                    escapeHtml(nonEmptyText(task.value("resultLabel"), "—")),
+                    escapeHtml(nonEmptyText(task.value("createTime"), "—"))
                 );
             }
 
             html += "</table>";
         }
     } else if (!detailError.trimmed().isEmpty()) {
-        html += "<hr/>";
-        html += QString("<p><b>详情获取失败：</b>%1</p>")
-            .arg(escapeHtml(detailError));
+        html += QString(
+            "<div style=\"margin-top:14px; font-size:13px; color:%1;\">"
+            "<b>详情获取失败：</b>%2"
+            "</div>"
+        ).arg(colors.error, escapeHtmlMultiline(detailError));
     } else if (detailPending) {
-        html += "<hr/>";
-        html += "<p>表单详情暂未获取，请稍后重新打开该邮件。</p>";
+        html += QString(
+            "<div style=\"margin-top:14px; font-size:13px; color:%1;\">"
+            "表单详情暂未获取，请稍后重新打开该邮件。"
+            "</div>"
+        ).arg(colors.textMuted);
     } else {
-        html += "<hr/>";
-        html += "<p>暂无表单详情。</p>";
+        html += QString(
+            "<div style=\"margin-top:14px; font-size:13px; color:%1;\">"
+            "暂无表单详情。"
+            "</div>"
+        ).arg(colors.textMuted);
     }
 
     return html;
@@ -561,7 +931,7 @@ void MailboxDialog::applyUpdated(const QJsonObject &event)
 
                 if (item != nullptr) {
                     const QString eventId =
-                        item->data(Qt::UserRole).toString();
+                        item->data(EventIdRole).toString();
                     refreshItemDisplay(eventId);
                 }
             }
@@ -594,6 +964,10 @@ void MailboxDialog::applyUpdated(const QJsonObject &event)
             }
         }
 
+        if (m_messageList != nullptr) {
+            m_messageList->viewport()->update();
+        }
+
         setStatusText("已删除选中邮件");
     }
 }
@@ -617,7 +991,12 @@ void MailboxDialog::applyError(const QJsonObject &event)
 
         if (m_detailView != nullptr) {
             m_detailView->setHtml(
-                QString("<p>%1</p>").arg(escapeHtml(message))
+                QString(
+                    "<p style=\"color:%1;\">%2</p>"
+                ).arg(
+                    themeColors(currentTheme()).textMuted,
+                    escapeHtml(message)
+                )
             );
         }
     }

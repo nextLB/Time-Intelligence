@@ -2658,11 +2658,7 @@ void BackendController::updateMailboxBadge(int count)
     m_state.mailboxUnreadCount = count;
 
     if (m_ui.mailboxButton) {
-        m_ui.mailboxButton->setText(
-            count > 0
-                ? QString("钉钉信箱 (%1)").arg(count)
-                : QStringLiteral("钉钉信箱")
-        );
+        m_ui.mailboxButton->setBadgeCount(count);
     }
 }
 

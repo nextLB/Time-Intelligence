@@ -10,8 +10,10 @@
 #include <QActionGroup>
 #include <QBoxLayout>
 #include <QCheckBox>
+#include <QColor>
 #include <QComboBox>
 #include <QDialog>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
@@ -22,6 +24,8 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPoint>
 #include <QProgressBar>
@@ -46,6 +50,79 @@
 //   - 右侧：独立聊天卡片，与侧栏留出明显间距
 //   - sk-key 连接设置收进左上角菜单
 // ============================================================
+
+BadgeButton::BadgeButton(
+    const QString &text,
+    QWidget *parent
+)
+    : QPushButton(text, parent)
+{
+}
+
+
+void BadgeButton::setBadgeCount(int count)
+{
+    const int normalized = qMax(0, count);
+
+    if (m_badgeCount == normalized) {
+        return;
+    }
+
+    m_badgeCount = normalized;
+    update();
+}
+
+
+int BadgeButton::badgeCount() const
+{
+    return m_badgeCount;
+}
+
+
+void BadgeButton::paintEvent(QPaintEvent *event)
+{
+    QPushButton::paintEvent(event);
+
+    if (m_badgeCount <= 0) {
+        return;
+    }
+
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const QString text = m_badgeCount > 99
+        ? QStringLiteral("99+")
+        : QString::number(m_badgeCount);
+
+    QFont badgeFont = font();
+    badgeFont.setPixelSize(10);
+    badgeFont.setBold(true);
+    painter.setFont(badgeFont);
+
+    const QFontMetrics metrics(badgeFont);
+    const int badgeHeight = 16;
+    const int badgeWidth = qMax(
+        badgeHeight,
+        metrics.horizontalAdvance(text) + 8
+    );
+
+    const int x = qMax(2, width() - badgeWidth - 6);
+    const int y = 4;
+
+    const QRectF badgeRect(x, y, badgeWidth, badgeHeight);
+
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(themeColors(currentTheme()).error));
+    painter.drawRoundedRect(
+        badgeRect,
+        badgeHeight / 2.0,
+        badgeHeight / 2.0
+    );
+
+    painter.setPen(QColor("#FFFFFF"));
+    painter.drawText(badgeRect, Qt::AlignCenter, text);
+}
+
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -487,7 +564,7 @@ MainWindow::MainWindow(QWidget *parent)
     sidebarLayout->addWidget(workOrderButton);
 
     // App 内钉钉信箱入口（未读数量通过按钮文本提示）
-    auto *mailboxButton = new QPushButton("钉钉信箱", sidebar);
+    auto *mailboxButton = new BadgeButton("钉钉信箱", sidebar);
     mailboxButton->setObjectName("mailboxButton");
     mailboxButton->setFixedHeight(36);
     mailboxButton->setCursor(Qt::PointingHandCursor);

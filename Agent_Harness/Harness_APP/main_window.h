@@ -3,6 +3,7 @@
 #define MAIN_WINDOW_H
 
 #include <QMainWindow>
+#include <QPushButton>
 
 class QAction;
 class QActionGroup;
@@ -14,15 +15,36 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QMenu;
+class QPaintEvent;
 class QPlainTextEdit;
 class QProgressBar;
-class QPushButton;
 class QResizeEvent;
 class QStackedWidget;
 class QTextEdit;
 class QToolButton;
 class QVBoxLayout;
 class QWidget;
+
+
+// 带未读角标的按钮：按钮文字保持不变，
+// 未读数 > 0 时在右上角绘制红色数字角标。
+class BadgeButton : public QPushButton
+{
+public:
+    explicit BadgeButton(
+        const QString &text,
+        QWidget *parent = nullptr
+    );
+
+    void setBadgeCount(int count);
+    int badgeCount() const;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    int m_badgeCount = 0;
+};
 
 
 // 界面控件的引用集合，供控制器绑定和事件处理使用
@@ -61,7 +83,7 @@ struct BackendUiRefs {
     // 左侧历史会话栏
     QPushButton *newConversationButton = nullptr;
     QPushButton *workOrderButton = nullptr;
-    QPushButton *mailboxButton = nullptr;
+    BadgeButton *mailboxButton = nullptr;
     QPushButton *refreshHistoryButton = nullptr;
     QPushButton *saveConversationButton = nullptr;
     QLabel *currentConversationLabel = nullptr;

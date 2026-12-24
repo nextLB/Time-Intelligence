@@ -163,8 +163,10 @@ SYSTEM_PROMPT = (
     "DDPhotoField 可以使用公网 URL、media_id，"
     "或使用 [\"@file:会话附件文件名\"] 让 Agent 上传图片换 media_id。"
     "12、文件与图片填写：用户通过 App 发图片时，模型可以在当轮读取图片内容；"
-    "用户说“按我上传的 PDF 填表”时，先调用 list_conversation_files，"
-    "再调用 read_conversation_file 读取 PDF；"
+    "用户上传了文档（支持 PDF/TXT/CSV/DOCX/PPTX/XLSX/XLS）并要求按文件处理时，"
+    "先调用 list_conversation_files 确认文件，再调用 read_conversation_file 读取；"
+    "PDF/PPTX 可用 start_page/end_page 分页读取，XLSX/XLS 可用 sheet_name 指定工作表，"
+    "DOCX/TXT/CSV 可用 start_char 续读后续内容；"
     "提取不到文字（扫描件）时请用户直接粘贴内容。"
     "13、钉钉审批监控与实时提醒：用户要开启监控、停止监控或查询已保存的审批事件时，"
     "分别调用 dingtalk_start_approval_monitor、dingtalk_stop_approval_monitor、"
@@ -243,7 +245,7 @@ HISTORY_ROOT_DIR = DATASETS_ROOT / "User_History_Sessions"
 
 
 # ============================================================
-# 文件上传配置（PDF 等附件：只接收落盘，不送模型）
+# 文件上传配置（文档附件：只接收落盘，不送模型）
 # ============================================================
 
 # 是否启用文件上传
@@ -265,8 +267,16 @@ FILE_UPLOAD_CHUNK_BYTES = _env_int(
     256 * 1024,
 )
 
-# 允许的扩展名（小写、带点）；第一版只开放 PDF
-FILE_UPLOAD_ALLOWED_EXTS = (".pdf",)
+# 允许的扩展名（小写、带点）；当前支持 PDF 与常见办公文档
+FILE_UPLOAD_ALLOWED_EXTS = (
+    ".pdf",
+    ".txt",
+    ".csv",
+    ".docx",
+    ".pptx",
+    ".xlsx",
+    ".xls",
+)
 
 # 正式附件目录后缀 / 临时目录名 / 清单文件名
 FILE_UPLOAD_FILES_SUFFIX = ".files"
@@ -279,7 +289,7 @@ FILE_UPLOAD_IDLE_TIMEOUT = _env_int(
     120,
 )
 
-# 会话 PDF 读取的最大字符数
+# 会话文件读取的最大字符数（所有支持的文档类型共用）
 CONVERSATION_FILE_READ_MAX_CHARS = _env_int(
     "CONVERSATION_FILE_READ_MAX_CHARS",
     12000,

@@ -208,7 +208,7 @@ QJsonObject makeToolConfirmResultRequest(
     bool confirmed
 );
 
-// file_upload_begin：开始上传一个文件（当前只支持 PDF）。
+// file_upload_begin：开始上传一个文件（支持 PDF/TXT/CSV/DOCX/PPTX/XLSX/XLS）。
 QJsonObject makeFileUploadBeginRequest(
     int userId,
     const QString &skKey,

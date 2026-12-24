@@ -301,7 +301,7 @@ void BackendImageAttachments::addFromMime(const QMimeData *mime)
 
     // 只处理剪贴板/拖拽中的图片数据。
     // 本地文件 URL 由 BackendController::collectDroppedFiles
-    // 按扩展名分流，避免 PDF 被当作图片读取。
+    // 按扩展名分流，避免文档文件被当作图片读取。
     if (mime->hasImage()) {
         const QImage image = qvariant_cast<QImage>(
             mime->imageData()
@@ -840,12 +840,18 @@ void BackendController::bindUi(const BackendUiRefs &refs)
         );
     }
 
-    // “+”按钮挂“传图 / PDF 文件”菜单。
+    // “+”按钮挂“传图 / 文档文件”菜单（按文件类型分开）。
     if (refs.attachButton) {
         auto *menu = new QMenu(refs.attachButton);
 
         auto *imageAction = menu->addAction("传图");
         auto *pdfAction = menu->addAction("PDF 文件");
+        auto *txtAction = menu->addAction("TXT 文本");
+        auto *csvAction = menu->addAction("CSV 表格 (csv)");
+        auto *docxAction = menu->addAction("Word 文档 (docx)");
+        auto *pptxAction = menu->addAction("PPT 演示文稿 (pptx)");
+        auto *xlsxAction = menu->addAction("Excel 表格 (xlsx)");
+        auto *xlsAction = menu->addAction("Excel 97-2003 (xls)");
 
         QObject::connect(
             imageAction,
@@ -858,7 +864,84 @@ void BackendController::bindUi(const BackendUiRefs &refs)
             pdfAction,
             &QAction::triggered,
             this,
-            [this]() { onPickPdf(); }
+            [this]() {
+                onPickDocument(
+                    "选择 PDF 文件",
+                    "PDF 文件 (*.pdf)"
+                );
+            }
+        );
+
+        QObject::connect(
+            txtAction,
+            &QAction::triggered,
+            this,
+            [this]() {
+                onPickDocument(
+                    "选择 TXT 文本文件",
+                    "TXT 文本 (*.txt)"
+                );
+            }
+        );
+
+        QObject::connect(
+            csvAction,
+            &QAction::triggered,
+            this,
+            [this]() {
+                onPickDocument(
+                    "选择 CSV 表格",
+                    "CSV 文件 (*.csv)"
+                );
+            }
+        );
+
+        QObject::connect(
+            docxAction,
+            &QAction::triggered,
+            this,
+            [this]() {
+                onPickDocument(
+                    "选择 Word 文档",
+                    "Word 文档 (*.docx)"
+                );
+            }
+        );
+
+        QObject::connect(
+            pptxAction,
+            &QAction::triggered,
+            this,
+            [this]() {
+                onPickDocument(
+                    "选择 PPT 演示文稿",
+                    "PPT 演示文稿 (*.pptx)"
+                );
+            }
+        );
+
+        QObject::connect(
+            xlsxAction,
+            &QAction::triggered,
+            this,
+            [this]() {
+                onPickDocument(
+                    "选择 Excel 表格",
+                    "Excel 表格 (*.xlsx)"
+                );
+            }
+        );
+
+        QObject::connect(
+            xlsAction,
+            &QAction::triggered,
+            this,
+            [this]() {
+                onPickDocument(
+                    "选择 Excel 97-2003 表格",
+                    "Excel 97-2003 (*.xls)"
+                );
+            }
         );
 
         refs.attachButton->setMenu(menu);
@@ -1114,13 +1197,16 @@ void BackendController::onPickImages()
 }
 
 
-void BackendController::onPickPdf()
+void BackendController::onPickDocument(
+    const QString &title,
+    const QString &filter
+)
 {
     const QString path = QFileDialog::getOpenFileName(
         m_ui.messageInput,
-        "选择 PDF 文件",
+        title,
         QString(),
-        "PDF 文件 (*.pdf)"
+        filter
     );
 
     if (!path.isEmpty()) {
@@ -1157,6 +1243,10 @@ void BackendController::collectDroppedFiles(const QMimeData *mime)
         "png", "jpg", "jpeg", "webp", "bmp", "gif",
     };
 
+    static const QStringList documentSuffixes = {
+        "pdf", "txt", "csv", "docx", "pptx", "xlsx", "xls",
+    };
+
     for (const QUrl &url : mime->urls()) {
         if (!url.isLocalFile()) {
             continue;
@@ -1176,7 +1266,7 @@ void BackendController::collectDroppedFiles(const QMimeData *mime)
 
         const QString suffix = info.suffix().toLower();
 
-        if (suffix == "pdf") {
+        if (documentSuffixes.contains(suffix)) {
             m_files.addFile(info.absoluteFilePath());
         } else if (imageSuffixes.contains(suffix)) {
             m_images.addFile(info.absoluteFilePath());

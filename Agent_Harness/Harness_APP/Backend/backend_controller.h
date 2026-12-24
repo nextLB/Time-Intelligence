@@ -8,7 +8,7 @@
 //
 // 包含三类对象：
 //   1. BackendImageAttachments：图片附件收集、编码、缩略图渲染；
-//   2. BackendFileAttachments：PDF 附件选择与展示；
+//   2. BackendFileAttachments：文档附件选择与展示；
 //   3. BackendController：动作编排、状态持有、传输层回调、工具桥接。
 //
 // 通信细节在 backend_transport，事件/状态在 backend_event_handler，
@@ -216,7 +216,10 @@ private:
     void onPickImages();
 
     // ---------------- 文件上传 ----------------
-    void onPickPdf();
+    void onPickDocument(
+        const QString &title,
+        const QString &filter
+    );
     void collectDroppedFiles(const QMimeData *mime);
 
     void beginFileUpload(const PendingFile &file);

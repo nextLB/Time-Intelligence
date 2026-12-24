@@ -11,8 +11,17 @@ from langchain_core.tools import tool
 
 from config import (
     CONVERSATION_FILE_READ_MAX_CHARS,
+    FILE_UPLOAD_ALLOWED_EXTS,
     FILE_UPLOAD_MANIFEST_NAME,
     WEB_SEARCH_ENABLED,
+)
+from document_parsers import (
+    read_csv_text,
+    read_docx_text,
+    read_pptx_slide_blocks,
+    read_txt_text,
+    read_xls_sheet_blocks,
+    read_xlsx_sheet_blocks,
 )
 from dingtalk_tools import (
     dingtalk_execute_approval_task,
@@ -35,6 +44,26 @@ from web_tools import fetch_page, web_search
 
 
 logger = logging.getLogger("agent_engine")
+
+# 可上传/读取的文档后缀（与 file_receive 白名单保持一致）
+DOCUMENT_SUFFIXES = tuple(FILE_UPLOAD_ALLOWED_EXTS)
+
+IMAGE_SUFFIXES = (
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif",
+)
+
+
+def _kind_for_suffix(suffix: str) -> str:
+    """按文件后缀返回附件类型：pdf/docx/xlsx 等 / image / file。"""
+    suffix = (suffix or "").lower()
+
+    if suffix in DOCUMENT_SUFFIXES:
+        return suffix.lstrip(".")
+
+    if suffix in IMAGE_SUFFIXES:
+        return "image"
+
+    return "file"
 
 
 @tool
@@ -69,7 +98,7 @@ def run_windows_command(
 
 
 # ============================================================
-# 会话附件读取（PDF / 图片）
+# 会话附件读取（文档 / 图片）
 # ============================================================
 
 def _json_text(payload: dict) -> str:
@@ -114,9 +143,10 @@ def _read_manifest_uploads(files_dir: Path) -> list[dict]:
 
 @tool
 def list_conversation_files() -> str:
-    """列出当前对话已上传的附件（PDF/图片）。
+    """列出当前对话已上传的附件（文档/图片）。
 
     用户说“按我上传的文件/图片填表”时，先调用本工具确认文件。
+    文档支持 PDF/TXT/CSV/DOCX/PPTX/XLSX/XLS。
     """
     files_dir, error = _conversation_files_dir()
 
@@ -145,13 +175,7 @@ def list_conversation_files() -> str:
                 continue
 
             suffix = path.suffix.lower()
-            kind = "pdf" if suffix == ".pdf" else "image"
-
-            if suffix not in (
-                ".pdf", ".png", ".jpg", ".jpeg",
-                ".webp", ".bmp", ".gif",
-            ):
-                kind = "file"
+            kind = _kind_for_suffix(suffix)
 
             uploads.append({
                 "kind": kind,
@@ -179,7 +203,7 @@ def list_conversation_files() -> str:
         kind = str(item.get("kind") or "").strip()
 
         if not kind:
-            kind = "pdf" if suffix == ".pdf" else "image"
+            kind = _kind_for_suffix(suffix)
 
         files.append({
             "kind": kind,
@@ -203,7 +227,7 @@ def list_conversation_files() -> str:
     })
 
 
-def _resolve_session_pdf(files_dir: Path, name: str) -> Path:
+def _resolve_session_document(files_dir: Path, name: str) -> Path:
     safe_name = Path(str(name or "")).name
     path = (files_dir / safe_name).resolve()
 
@@ -213,8 +237,13 @@ def _resolve_session_pdf(files_dir: Path, name: str) -> Path:
     if not path.is_file():
         raise FileNotFoundError(f"附件不存在：{safe_name}")
 
-    if path.suffix.lower() != ".pdf":
-        raise ValueError("当前只支持读取 PDF 文件")
+    if path.suffix.lower() not in DOCUMENT_SUFFIXES:
+        supported = "/".join(
+            ext.lstrip(".").upper() for ext in DOCUMENT_SUFFIXES
+        )
+        raise ValueError(
+            f"当前只支持读取以下格式：{supported}"
+        )
 
     return path
 
@@ -270,17 +299,127 @@ def _extract_pdf_text(
     return "\n\n".join(parts), total_pages, truncated
 
 
+def _extract_pptx_text(
+    path: Path,
+    start_page: int,
+    end_page: int,
+    max_chars: int,
+) -> tuple[str, int, bool]:
+    """按幻灯片范围提取 PPTX 文本，超长时按幻灯片截断。"""
+    blocks, total_slides = read_pptx_slide_blocks(
+        path,
+        start_page=start_page,
+        end_page=end_page,
+    )
+
+    parts: list[str] = []
+    used = 0
+    truncated = False
+
+    for block in blocks:
+        if used + len(block) > max_chars:
+            remaining = max(0, max_chars - used)
+            parts.append(block[:remaining])
+            truncated = True
+            break
+
+        parts.append(block)
+        used += len(block)
+
+    return "\n\n".join(parts), total_slides, truncated
+
+
+def _extract_spreadsheet_text(
+    path: Path,
+    suffix: str,
+    sheet_name: str,
+    max_chars: int,
+) -> tuple[str, list[str], bool]:
+    """提取 XLSX/XLS 文本，支持按工作表筛选与字符截断。"""
+    if suffix == ".xlsx":
+        blocks, sheet_names = read_xlsx_sheet_blocks(
+            path,
+            sheet_name=sheet_name,
+        )
+    else:
+        blocks, sheet_names = read_xls_sheet_blocks(
+            path,
+            sheet_name=sheet_name,
+        )
+
+    full_text = "\n\n".join(blocks)
+
+    if len(full_text) > max_chars:
+        return full_text[:max_chars], sheet_names, True
+
+    return full_text, sheet_names, False
+
+
+def _extract_text_file(
+    path: Path,
+    suffix: str,
+    start_char: int,
+    max_chars: int,
+) -> tuple[str, int, int, bool]:
+    """整篇提取 DOCX/TXT/CSV 文本并按字符区间切片。
+
+    返回 (文本片段, 总字符数, 下一段起始偏移, 是否截断)。
+    """
+    if suffix == ".docx":
+        text = read_docx_text(path)
+    elif suffix == ".csv":
+        text = read_csv_text(path)
+    else:
+        text = read_txt_text(path)
+
+    total_chars = len(text)
+
+    try:
+        start = max(0, int(start_char or 0))
+    except (TypeError, ValueError):
+        start = 0
+
+    if start > total_chars:
+        start = total_chars
+
+    chunk = text[start:start + max_chars]
+    next_start_char = start + len(chunk)
+    truncated = next_start_char < total_chars
+
+    return chunk, total_chars, next_start_char, truncated
+
+
+def _empty_text_message(suffix: str) -> str:
+    if suffix == ".pdf":
+        return (
+            "PDF 未提取到文字，可能是扫描件；"
+            "请让用户粘贴内容。"
+        )
+
+    return (
+        f"{suffix.lstrip('.').upper()} 未提取到文字；"
+        "请让用户粘贴内容或检查文件内容。"
+    )
+
+
 @tool
 def read_conversation_file(
     file_name: str = "",
     start_page: int = 1,
     end_page: int = 0,
     max_chars: int = 0,
+    sheet_name: str = "",
+    start_char: int = 0,
 ) -> str:
-    """读取当前对话上传的 PDF 文本。
+    """读取当前对话上传的文档文本（支持 PDF/TXT/CSV/DOCX/PPTX/XLSX/XLS）。
 
-    - file_name 留空时读取最近上传的 PDF；
-    - start_page/end_page 为 1 开始的页码，end_page=0 表示读到末尾；
+    - file_name 留空时读取最近上传的受支持文档；
+    - PDF/PPTX：start_page/end_page 为 1 起始的分页（PPTX 为幻灯片序号），
+      end_page=0 表示读到末尾；
+    - XLSX/XLS：sheet_name 指定工作表，留空读取全部工作表；
+    - DOCX/TXT/CSV：start_char 为起始字符偏移，用于截断后继续读取；
+    - max_chars 为本次返回的最大字符数，传 0 使用系统默认值；
+      返回 truncated=true 时可按上述参数继续读取；
     - 扫描件 PDF 可能提取不到文字，此时请让用户直接粘贴内容。
     """
     files_dir, error = _conversation_files_dir()
@@ -301,64 +440,114 @@ def read_conversation_file(
 
     try:
         if not name:
-            pdfs = sorted(
-                files_dir.glob("*.pdf"),
+            documents = sorted(
+                (
+                    path
+                    for path in files_dir.iterdir()
+                    if path.is_file()
+                    and path.name != FILE_UPLOAD_MANIFEST_NAME
+                    and path.suffix.lower() in DOCUMENT_SUFFIXES
+                ),
                 key=lambda path: path.stat().st_mtime,
                 reverse=True,
             )
 
-            if not pdfs:
+            if not documents:
+                supported = "/".join(
+                    ext.lstrip(".").upper()
+                    for ext in DOCUMENT_SUFFIXES
+                )
                 return _json_text({
                     "success": False,
-                    "message": "当前对话没有 PDF 文件",
+                    "message": (
+                        f"当前对话没有可读取的文档（支持：{supported}）"
+                    ),
                 })
 
-            path = pdfs[0]
+            path = documents[0]
         else:
-            path = _resolve_session_pdf(files_dir, name)
+            path = _resolve_session_document(files_dir, name)
     except Exception as exc:
         return _json_text({
             "success": False,
             "message": str(exc),
         })
 
-    if not max_chars or int(max_chars) <= 0:
-        max_chars = CONVERSATION_FILE_READ_MAX_CHARS
+    try:
+        max_chars_value = int(max_chars or 0)
+    except (TypeError, ValueError):
+        max_chars_value = 0
+
+    if max_chars_value <= 0:
+        max_chars_value = CONVERSATION_FILE_READ_MAX_CHARS
+
+    suffix = path.suffix.lower()
+    file_type = suffix.lstrip(".")
+    payload: dict = {
+        "success": True,
+        "file_name": path.name,
+        "file_type": file_type,
+    }
 
     try:
-        text, total_pages, truncated = _extract_pdf_text(
-            path,
-            start_page=start_page,
-            end_page=end_page,
-            max_chars=int(max_chars),
-        )
+        if suffix == ".pdf":
+            text, total_pages, truncated = _extract_pdf_text(
+                path,
+                start_page=start_page,
+                end_page=end_page,
+                max_chars=max_chars_value,
+            )
+            payload["pages"] = total_pages
+        elif suffix == ".pptx":
+            text, total_slides, truncated = _extract_pptx_text(
+                path,
+                start_page=start_page,
+                end_page=end_page,
+                max_chars=max_chars_value,
+            )
+            payload["pages"] = total_slides
+        elif suffix in (".xlsx", ".xls"):
+            text, sheet_names, truncated = _extract_spreadsheet_text(
+                path,
+                suffix=suffix,
+                sheet_name=sheet_name,
+                max_chars=max_chars_value,
+            )
+            payload["sheets"] = sheet_names
+        elif suffix in (".docx", ".txt", ".csv"):
+            text, total_chars, next_start_char, truncated = (
+                _extract_text_file(
+                    path,
+                    suffix=suffix,
+                    start_char=start_char,
+                    max_chars=max_chars_value,
+                )
+            )
+            payload["total_chars"] = total_chars
+            payload["next_start_char"] = next_start_char
+        else:
+            raise ValueError(f"不支持的文件类型：{suffix or '无扩展名'}")
     except Exception as exc:
-        logger.exception(f"读取会话 PDF 失败：{path}")
+        logger.exception(f"读取会话文档失败：{path}")
         return _json_text({
             "success": False,
             "file_name": path.name,
-            "message": f"读取 PDF 失败：{exc}",
+            "file_type": file_type,
+            "message": f"读取 {file_type.upper()} 失败：{exc}",
         })
 
     if not text.strip():
         return _json_text({
             "success": False,
             "file_name": path.name,
-            "pages": total_pages,
-            "message": (
-                "PDF 未提取到文字，可能是扫描件；"
-                "请让用户粘贴内容。"
-            ),
+            "file_type": file_type,
+            "message": _empty_text_message(suffix),
         })
 
-    return _json_text({
-        "success": True,
-        "file_name": path.name,
-        "pages": total_pages,
-        "char_count": len(text),
-        "truncated": truncated,
-        "text": text,
-    })
+    payload["char_count"] = len(text)
+    payload["truncated"] = truncated
+    payload["text"] = text
+    return _json_text(payload)
 
 
 def create_default_registry() -> ToolRegistry:
@@ -405,7 +594,7 @@ def create_default_registry() -> ToolRegistry:
         executor="local",
     )
 
-    # 会话附件：读取当前对话上传的 PDF / 图片
+    # 会话附件：列出与读取当前对话上传的文档 / 图片
     registry.register(list_conversation_files, executor="local")
     registry.register(read_conversation_file, executor="local")
 

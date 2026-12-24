@@ -1,5 +1,7 @@
 """通用文档解析函数集合。"""
 
+import csv
+import io
 import re
 import tempfile
 import zipfile
@@ -102,6 +104,97 @@ def read_txt_text(txt_path: str | Path, encoding: str | None = None) -> str:
     raise ValueError(
         f"无法识别 TXT 文件编码（已尝试: {', '.join(encodings)}）: {txt_path.name}"
     )
+
+
+# ============================ CSV 读取 ============================
+
+def read_csv_text(csv_path: str | Path, encoding: str | None = None) -> str:
+    """读取 .csv 文件并转换为 Markdown 表格文本。
+
+    - 未指定 encoding 时自动识别：UTF-16（按 BOM）、UTF-8、GB18030；
+    - 自动识别分隔符（逗号 / 分号 / 制表符 / 竖线），失败时按逗号处理；
+    - 第一行作为表头，空行跳过，单元格中的空白会压缩并转义竖线。
+
+    参数:
+        csv_path: .csv 文件路径
+        encoding: 可选，指定文本编码；默认自动识别
+
+    返回:
+        str: Markdown 表格文本
+
+    异常:
+        FileNotFoundError: 文件不存在
+        ValueError: 不是 .csv 文件或无法按支持的编码解码
+    """
+    csv_path = Path(csv_path).expanduser().resolve()
+
+    if not csv_path.exists():
+        raise FileNotFoundError(f"文件不存在: {csv_path}")
+
+    if not csv_path.is_file():
+        raise ValueError(f"不是文件: {csv_path}")
+
+    if csv_path.suffix.lower() != ".csv":
+        raise ValueError(f"文件不是 CSV 格式: {csv_path}")
+
+    raw = csv_path.read_bytes()
+
+    if not raw.strip():
+        return ""
+
+    text: str | None = None
+
+    if encoding:
+        try:
+            text = raw.decode(encoding)
+        except (LookupError, UnicodeDecodeError) as exc:
+            raise ValueError(
+                f"无法按编码 {encoding!r} 读取 CSV: {csv_path.name}（{exc}）"
+            ) from exc
+    else:
+        # 按 BOM 判断 UTF-16；UTF-8 BOM 由 utf-8-sig 自动去除
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            candidates = ["utf-16"]
+        else:
+            candidates = ["utf-8-sig", "gb18030"]
+
+        for candidate in candidates:
+            try:
+                text = raw.decode(candidate)
+                break
+            except UnicodeDecodeError:
+                continue
+
+        if text is None:
+            raise ValueError(
+                "无法识别 CSV 文件编码"
+                f"（已尝试: {', '.join(candidates)}）: {csv_path.name}"
+            )
+
+    try:
+        dialect = csv.Sniffer().sniff(
+            text[:8192],
+            delimiters=",;\t|",
+        )
+    except csv.Error:
+        dialect = None
+
+    stream = io.StringIO(text, newline="")
+    reader = (
+        csv.reader(stream, dialect)
+        if dialect is not None
+        else csv.reader(stream)
+    )
+
+    rows: list[list[str]] = []
+
+    for row in reader:
+        cells = [_clean_cell(cell) for cell in row]
+
+        if any(cells):
+            rows.append(cells)
+
+    return _rows_to_markdown(rows)
 
 
 # ============================ DOCX 读取 ============================
@@ -686,6 +779,7 @@ def read_ppt_text(ppt_path: str | Path) -> str:
 
 FILE_READERS = {
     ".txt": read_txt_text,
+    ".csv": read_csv_text,
     ".docx": read_docx_text,
     ".doc": read_doc_text,
     ".pptx": read_pptx_text,
@@ -696,7 +790,7 @@ FILE_READERS = {
 
 
 if __name__ == "__main__":
-    documents_root = Path(r"D:\LB\Backup\Agent系列文件")
+    documents_root = Path(r"D:\Agent\Datasets\RAG\Documents")
 
     total_success = 0
     total_failed = 0

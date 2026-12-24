@@ -11,12 +11,12 @@
 class QWidget;
 
 
-// 一个待上传的本地文件（第一版只支持 PDF，一次最多一个）。
+// 一个待上传的本地文件（支持 PDF/TXT/CSV/DOCX/PPTX/XLSX/XLS，一次最多一个）。
 struct PendingFile
 {
     QString path;      // 本地绝对路径
     QString name;      // 文件名（含扩展名）
-    QString mime;      // application/pdf
+    QString mime;      // 按扩展名推断的 MIME 类型
     qint64 size = 0;   // 字节数
 };
 
@@ -36,7 +36,7 @@ public:
     // 绑定文件附件栏容器；绑定后立即渲染一次。
     void setContainer(QWidget *attachmentBar);
 
-    // 添加本地文件；只接受 .pdf，一次最多一个。
+    // 添加本地文件；支持 PDF/TXT/CSV/DOCX/PPTX/XLSX/XLS，一次最多一个。
     void addFile(const QString &path);
 
     // 清空全部文件并刷新界面。

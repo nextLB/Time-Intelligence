@@ -43,7 +43,7 @@ TOOL_DISPLAY_NAMES = {
     "dingtalk_find_approval_form_by_name": "钉钉通用表单查询",
     "dingtalk_submit_general_form": "提交钉钉通用表单",
     "list_conversation_files": "会话附件列表",
-    "read_conversation_file": "读取会话 PDF",
+    "read_conversation_file": "读取会话文件",
 }
 
 
@@ -105,6 +105,8 @@ _ARG_KEYS = {
         "file_name",
         "start_page",
         "end_page",
+        "sheet_name",
+        "start_char",
     ),
 }
 

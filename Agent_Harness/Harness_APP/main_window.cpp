@@ -755,7 +755,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     composerLayout->addWidget(attachmentBar);
 
-    // 文件附件栏（PDF 等）
+    // 文件附件栏（文档附件）
     auto *fileAttachmentBar = new QWidget(composerPanel);
 
     fileAttachmentBar->setObjectName("fileAttachmentBar");
@@ -844,7 +844,7 @@ MainWindow::MainWindow(QWidget *parent)
     attachButton->setObjectName("attachButton");
     attachButton->setCursor(Qt::PointingHandCursor);
     attachButton->setFixedSize(36, 36);
-    attachButton->setToolTip("添加图片");
+    attachButton->setToolTip("添加图片或文件");
 
     buttonLayout->addWidget(attachButton);
 

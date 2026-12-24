@@ -1,6 +1,7 @@
-"""文件接收：PDF 等附件按分片接收并保存到会话 .files 目录。
+"""文件接收：文档附件按分片接收并保存到会话 .files 目录。
 
-只负责文件接收与落盘，不进入 LangGraph、不调用大模型。
+支持 PDF / TXT / CSV / DOCX / PPTX / XLSX / XLS；只负责文件接收与落盘，
+不进入 LangGraph、不调用大模型。
 """
 
 from __future__ import annotations
@@ -52,8 +53,11 @@ _IMAGE_MIME_SUFFIX = {
     "image/gif": ".gif",
 }
 
-# 图片保存和 PDF 完成可能在不同线程同时写 manifest
+# 图片保存和文档上传完成可能在不同线程同时写 manifest
 _manifest_lock = threading.Lock()
+
+_ZIP_MAGIC = b"PK\x03\x04"
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
 class FileReceiveError(Exception):
@@ -103,6 +107,39 @@ def _unique_path(directory: Path, filename: str) -> Path:
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def _is_valid_file_content(suffix: str, prefix: bytes) -> bool:
+    """按后缀校验文件头，防止客户端伪造扩展名。"""
+    suffix = (suffix or "").lower()
+
+    if suffix == ".pdf":
+        return b"%PDF-" in prefix
+
+    if suffix in (".docx", ".pptx", ".xlsx"):
+        return prefix.startswith(_ZIP_MAGIC)
+
+    if suffix == ".xls":
+        # 老格式是 OLE 复合文档；有些 .xls 实际是改名的 .xlsx（zip）
+        return (
+            prefix.startswith(_OLE_MAGIC)
+            or prefix.startswith(_ZIP_MAGIC)
+        )
+
+    if suffix in (".txt", ".csv"):
+        # 文本文件无固定魔数；UTF-16 含 NUL 字节，按 BOM 放行
+        if prefix.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return True
+        return b"\x00" not in prefix
+
+    return False
+
+
+def _allowed_exts_text() -> str:
+    """返回给用户看的支持格式列表，例如 PDF/TXT/DOCX。"""
+    return "/".join(
+        ext.lstrip(".").upper() for ext in FILE_UPLOAD_ALLOWED_EXTS
+    )
 
 
 @dataclass
@@ -203,7 +240,10 @@ class FileReceiveManager:
         suffix = Path(safe_name).suffix.lower()
 
         if suffix not in FILE_UPLOAD_ALLOWED_EXTS:
-            raise FileReceiveError("暂只支持 PDF 文件")
+            raise FileReceiveError(
+                f"暂不支持该文件类型：{suffix or '无扩展名'}，"
+                f"仅支持 {_allowed_exts_text()}"
+            )
 
         try:
             final_dir = store.files_dir(current_id)
@@ -249,7 +289,7 @@ class FileReceiveManager:
                 file_name=str(file_name or ""),
                 stored_name=safe_name,
                 declared_size=file_size,
-                mime=str(mime or "application/pdf"),
+                mime=str(mime or "application/octet-stream"),
                 temp_path=temp_path,
                 final_dir=final_dir,
                 chunk_size=chunk_size,
@@ -365,9 +405,12 @@ class FileReceiveManager:
                     f"{state.received}/{state.declared_size}"
                 )
 
-            if b"%PDF-" not in state.prefix:
-                self._abort_locked("不是有效的 PDF 文件")
-                raise FileReceiveError("不是有效的 PDF 文件")
+            suffix = Path(state.stored_name).suffix.lower()
+
+            if not _is_valid_file_content(suffix, state.prefix):
+                label = suffix.lstrip(".").upper() or "文件"
+                self._abort_locked(f"不是有效的 {label} 文件")
+                raise FileReceiveError(f"不是有效的 {label} 文件")
 
             digest = state.sha256.hexdigest()
             expected = str(sha256 or "").strip().lower()
@@ -411,7 +454,7 @@ class FileReceiveManager:
                 self._append_manifest(
                     state.final_dir,
                     {
-                        "kind": "pdf",
+                        "kind": suffix.lstrip("."),
                         "upload_id": state.upload_id,
                         "original_name": state.file_name,
                         "stored_name": stored_name,

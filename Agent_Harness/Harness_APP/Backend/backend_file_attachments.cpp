@@ -5,6 +5,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QStringList>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -12,13 +13,63 @@
 
 namespace {
 
-// 第一版一次只允许一个 PDF。
+// 一次只允许一个文件（PDF/TXT/CSV/DOCX/PPTX/XLSX/XLS）。
 constexpr int kMaxFiles = 1;
+
+const QStringList &allowedSuffixes()
+{
+    static const QStringList suffixes = {
+        QStringLiteral("pdf"),
+        QStringLiteral("txt"),
+        QStringLiteral("csv"),
+        QStringLiteral("docx"),
+        QStringLiteral("pptx"),
+        QStringLiteral("xlsx"),
+        QStringLiteral("xls"),
+    };
+
+    return suffixes;
+}
 
 QString mimeForSuffix(const QString &suffix)
 {
-    if (suffix.compare("pdf", Qt::CaseInsensitive) == 0) {
+    const QString lower = suffix.toLower();
+
+    if (lower == QStringLiteral("pdf")) {
         return QStringLiteral("application/pdf");
+    }
+
+    if (lower == QStringLiteral("txt")) {
+        return QStringLiteral("text/plain");
+    }
+
+    if (lower == QStringLiteral("csv")) {
+        return QStringLiteral("text/csv");
+    }
+
+    if (lower == QStringLiteral("docx")) {
+        return QStringLiteral(
+            "application/vnd.openxmlformats-officedocument"
+            ".wordprocessingml.document"
+        );
+    }
+
+    if (lower == QStringLiteral("pptx")) {
+        return QStringLiteral(
+            "application/vnd.openxmlformats-officedocument"
+            ".presentationml.presentation"
+        );
+    }
+
+    if (lower == QStringLiteral("xlsx")) {
+        return QStringLiteral(
+            "application/vnd.openxmlformats-officedocument"
+            ".spreadsheetml.sheet"
+        );
+    }
+
+    if (lower == QStringLiteral("xls")) {
+        return QStringLiteral("application/vnd.ms-excel");
     }
 
     return QStringLiteral("application/octet-stream");
@@ -64,8 +115,8 @@ void BackendFileAttachments::addFile(const QString &path)
 
     const QString suffix = info.suffix().toLower();
 
-    if (suffix != "pdf") {
-        notify("暂只支持 PDF 文件");
+    if (!allowedSuffixes().contains(suffix)) {
+        notify("暂只支持 PDF / TXT / CSV / DOCX / PPTX / XLSX / XLS 文件");
         return;
     }
 
@@ -187,7 +238,10 @@ void BackendFileAttachments::render()
         chipLayout->setContentsMargins(8, 4, 8, 4);
         chipLayout->setSpacing(8);
 
-        auto *icon = new QLabel("PDF", chip);
+        auto *icon = new QLabel(
+            QFileInfo(file.name).suffix().toUpper(),
+            chip
+        );
 
         icon->setObjectName("fileChipIcon");
         icon->setAlignment(Qt::AlignCenter);

@@ -1,4 +1,4 @@
-param([switch]$Cpu)
+param([switch]$Cpu, [switch]$SkipDocker)
 $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 $old=$env:CUDA_VISIBLE_DEVICES
@@ -6,8 +6,12 @@ try {
     if (!(Test-Path .\.venv\Scripts\python.exe) -or !(Test-Path runtime/models/rerank/model.safetensors)) { throw "Run setup.ps1 first." }
     if (Get-NetTCPConnection -LocalPort 18104 -State Listen -ErrorAction SilentlyContinue) { throw "Port 18104 already in use." }
     if ($Cpu) { $env:CUDA_VISIBLE_DEVICES="-1" }
-    docker compose -p ti-rag-demo -f compose.yaml up -d --wait --wait-timeout 180
-    if ($LASTEXITCODE) { throw "Demo database unavailable." }
+    if ($SkipDocker -or !(Get-Command docker -ErrorAction SilentlyContinue)) {
+        Write-Host "External Milvus mode. Run docker compose up -d --wait in WSL from knowledge_demo (port 29531)."
+    } else {
+        docker compose -p ti-rag-demo -f compose.yaml up -d --wait --wait-timeout 180
+        if ($LASTEXITCODE) { throw "Demo database unavailable." }
+    }
     Write-Host "After startup open http://127.0.0.1:18104/   Ctrl+C to stop."
     & .\.venv\Scripts\python.exe -B -X utf8 app/server.py
     if ($LASTEXITCODE) { throw "Demo startup failed." }

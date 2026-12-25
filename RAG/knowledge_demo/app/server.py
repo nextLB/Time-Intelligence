@@ -63,5 +63,18 @@ if __name__=='__main__':
     cfg=load_config()
     if cfg['milvus']['uri']!='http://127.0.0.1:29531':
         raise RuntimeError('请使用 Demo 专属 Milvus 端口 29531')
+    # Check the actual Milvus endpoint before creating a first version.
+    from pymilvus import MilvusClient
+    try:
+        db = MilvusClient(uri=cfg['milvus']['uri'], timeout=6)
+        try:
+            db.list_collections(timeout=6)
+        finally:
+            db.close()
+    except Exception as exc:
+        raise SystemExit(
+            '无法连接 Milvus 127.0.0.1:29531。请在 WSL 的 knowledge_demo 目录执行 '
+            'docker compose up -d --wait，检查 docker compose ps 和 Windows 端口转发。'
+        ) from exc
     uvicorn.run(app,host='127.0.0.1',port=cfg['service']['port'],access_log=False)
 

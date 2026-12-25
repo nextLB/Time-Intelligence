@@ -1,4 +1,4 @@
-param([string]$Python="python", [string]$OfflineModels="")
+param([string]$Python="python", [string]$OfflineModels="", [switch]$SkipDocker)
 $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 try {
@@ -17,8 +17,14 @@ try {
     if ($OfflineModels) { $options=@("--offline",$OfflineModels) }
     & $exe -X utf8 scripts/models.py @options
     if ($LASTEXITCODE) { throw "Model setup failed." }
-    docker compose -p ti-rag-demo -f compose.yaml up -d --wait --wait-timeout 180
-    if ($LASTEXITCODE) { throw "Check Docker Desktop and port 29531." }
+    if ($SkipDocker -or !(Get-Command docker -ErrorAction SilentlyContinue)) {
+        Write-Host "External Milvus mode. Run docker compose up -d --wait in WSL from knowledge_demo (port 29531)."
+        Write-Host "Python and models ready. Next: .\start.ps1 -Cpu -SkipDocker"
+        return
+    } else {
+        docker compose -p ti-rag-demo -f compose.yaml up -d --wait --wait-timeout 180
+        if ($LASTEXITCODE) { throw "Check Docker Desktop and port 29531." }
+    }
     Write-Host "Ready. Run .\start.ps1 to build the sample library and start the server."
 } finally { Pop-Location }
 

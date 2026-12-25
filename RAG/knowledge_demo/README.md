@@ -14,7 +14,41 @@
 | runtime/ | 本地模型、知识库版本、任务与备份，Git 忽略 |
 | .venv/ | 独立 Python 环境，Git 忽略 |
 
-## 快速体验
+## 方式一　WSL 运行数据库，Windows 运行 Python
+
+适合已在 WSL 配好 Docker Engine 和 Docker Compose v2 的同事。Windows 无需安装 Docker 命令。以下路径按仓库位于 D:\Agent\Time-Intelligence 举例。两端使用同一份代码，方式一和方式二只选一种。
+
+**WSL 终端**　进入仓库中的 Demo 目录，直接使用自带的 compose.yaml。若未使用默认 Docker 上下文，先确认当前上下文指向本机目标引擎。
+
+~~~bash
+cd /mnt/d/Agent/Time-Intelligence/RAG/knowledge_demo
+docker compose up -d --wait
+docker compose ps
+~~~
+
+**Windows PowerShell**　确认 TcpTestSucceeded 为 True 后继续。首次安装使用 Python 3.13 x64，依赖和模型已准备好可跳过 setup。
+
+~~~powershell
+cd D:\Agent\Time-Intelligence\RAG\knowledge_demo
+Test-NetConnection 127.0.0.1 -Port 29531
+.\setup.ps1 -SkipDocker
+.\start.ps1 -Cpu -SkipDocker
+~~~
+
+也可完全不用 PowerShell 脚本。以下 Windows 命令替代上面的 setup 和 start。模型首次使用前需单独准备一次，后续只运行最后一条。
+
+~~~powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -c scripts/requirements-win-py313.lock
+.\.venv\Scripts\python.exe -X utf8 scripts/models.py
+.\.venv\Scripts\python.exe -B -X utf8 app/server.py
+~~~
+
+Windows 找不到 docker 命令时，两个脚本自动切换到外部数据库模式。安装了 Windows Docker CLI 但使用 WSL 引擎时，请显式加 -SkipDocker。Windows 只连接 127.0.0.1:29531，使用 ti_demo_a 和 ti_demo_b 专属集合。不要把业务数据库映射到这个端口。连接失败时检查 WSL 的本机端口转发、端口占用和容器状态。无需开放公网端口。
+
+关闭时先等入库任务结束，在 Windows 服务窗口按 Ctrl+C，再到 WSL 的同一目录执行 docker compose stop。不要使用 Windows 的停止脚本管理 WSL 独立引擎。
+
+## 方式二　Windows Docker Desktop
 
 准备 Windows x64、Python 3.13 x64、Docker Desktop（Linux 容器，启用 Compose v2 或更新版本），建议使用较短的本地 NTFS 路径。首次安装需联网取得 Python 包、容器镜像和模型。两份模型权重合计约 1.2 GB。使用 CPU 即可，速度随硬件而异。
 
@@ -48,7 +82,7 @@ cd .\RAG\knowledge_demo
 .\.venv\Scripts\python.exe -X utf8 evaluation\evaluate.py
 ~~~
 
-结束前确认后台任务已完成，在启动窗口按 Ctrl+C，再运行 .\scripts\stop.ps1 停止本项目的三个数据库容器。数据卷保留。不要删除正在使用的版本目录。
+使用方式二时，结束前确认后台任务已完成，在启动窗口按 Ctrl+C，再运行 .\scripts\stop.ps1 停止本项目的三个数据库容器。数据卷保留。不要删除正在使用的版本目录。
 
 ## 部署选项
 

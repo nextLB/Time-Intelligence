@@ -1,0 +1,47 @@
+paths:
+  source_root: Documents
+  model_dir: models/embed
+  data_dir: data
+milvus:
+  uri: http://127.0.0.1:29531
+  collection: ti_demo
+  timeout: 12
+embed:
+  batch_size: 32
+  max_length: 512
+extract:
+  ocr_min_chars: 25
+  ocr_dpi: 200
+  ocr_max_side: 1600
+  table_stream_max_kb: 800
+  workers: 4
+clean:
+  min_doc_chars: 40
+  boilerplate_page_ratio: 0.4
+  boilerplate_min_pages: 2
+  boilerplate_repeat_count: 5
+  garbled_ratio: 0.2
+chunk:
+  size: 500
+  overlap: 70
+  max: 700
+  min: 30
+  table_max: 1200
+  csv_rows_per_chunk: 10
+service:
+  host: 127.0.0.1
+  port: 18104
+  reranker_dir: models/rerank
+  recall: 50
+  pool: 20
+  protect_section: true
+  reserve: 4
+  rrf_k: 60
+  max_length: 512
+  batch: 4
+  fp16: true
+  cache_size: 128
+  cache_seconds: 300
+  queue_timeout: 5
+  fetch_max_chars: 20000
+  rerank_chars: 440

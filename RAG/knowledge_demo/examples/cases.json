@@ -1,0 +1,353 @@
+[
+  {
+    "query": "FC901的最大起飞重量是多少？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "技术参数",
+        "最大起飞重量",
+        "37"
+      ]
+    ]
+  },
+  {
+    "query": "FC901的最大轴距是多少？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "技术参数",
+        "最大轴距",
+        "880"
+      ]
+    ]
+  },
+  {
+    "query": "FC901的最大飞行时间是多少？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "技术参数",
+        "最大飞行时间",
+        "28"
+      ]
+    ]
+  },
+  {
+    "query": "FC901的空机重量是多少？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "技术参数",
+        "空机重量",
+        "16"
+      ]
+    ]
+  },
+  {
+    "query": "FC901电池保修多久？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "产品介绍",
+        "12",
+        "个月",
+        "300"
+      ]
+    ]
+  },
+  {
+    "query": "FC901电池质保期是多长？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "产品介绍",
+        "12",
+        "个月",
+        "300"
+      ]
+    ]
+  },
+  {
+    "query": "FC901电池保内循环次数是多少？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "产品介绍",
+        "12",
+        "个月",
+        "300"
+      ]
+    ]
+  },
+  {
+    "query": "FC901电机需要多久检修？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "保养手册",
+        "电机",
+        "50"
+      ]
+    ]
+  },
+  {
+    "query": "FC901电机保养周期是多久？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "保养手册",
+        "电机",
+        "50"
+      ]
+    ]
+  },
+  {
+    "query": "FC901雷电时允许出勤吗？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "安全指南",
+        "琥珀"
+      ]
+    ]
+  },
+  {
+    "query": "FC901模拟电池鼓包时禁止做什么？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "安全指南",
+        "琥珀"
+      ]
+    ]
+  },
+  {
+    "query": "FC902的最大起飞重量是多少？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC902",
+        "技术参数",
+        "最大起飞重量",
+        "74"
+      ]
+    ]
+  },
+  {
+    "query": "FC902的最大轴距是多少？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC902",
+        "技术参数",
+        "最大轴距",
+        "1760"
+      ]
+    ]
+  },
+  {
+    "query": "FC902的最大飞行时间是多少？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC902",
+        "技术参数",
+        "最大飞行时间",
+        "56"
+      ]
+    ]
+  },
+  {
+    "query": "FC902的空机重量是多少？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC902",
+        "技术参数",
+        "空机重量",
+        "32"
+      ]
+    ]
+  },
+  {
+    "query": "FC902电池保修多久？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC902",
+        "产品介绍",
+        "24",
+        "个月",
+        "600"
+      ]
+    ]
+  },
+  {
+    "query": "FC902电池质保期是多长？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC902",
+        "产品介绍",
+        "24",
+        "个月",
+        "600"
+      ]
+    ]
+  },
+  {
+    "query": "FC902电池保内循环次数是多少？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC902",
+        "产品介绍",
+        "24",
+        "个月",
+        "600"
+      ]
+    ]
+  },
+  {
+    "query": "FC902电机需要多久检修？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC902",
+        "保养手册",
+        "电机",
+        "100"
+      ]
+    ]
+  },
+  {
+    "query": "FC902电机保养周期是多久？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC902",
+        "保养手册",
+        "电机",
+        "100"
+      ]
+    ]
+  },
+  {
+    "query": "FC902雷电时允许出勤吗？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC902",
+        "安全指南",
+        "蓝莓"
+      ]
+    ]
+  },
+  {
+    "query": "FC902模拟电池鼓包时禁止做什么？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC902",
+        "安全指南",
+        "蓝莓"
+      ]
+    ]
+  },
+  {
+    "query": "FC901和FC902的电池保修多久？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "12",
+        "个月"
+      ],
+      [
+        "FC902",
+        "24",
+        "个月"
+      ]
+    ]
+  },
+  {
+    "query": "FC901和FC902的最大轴距分别是多少？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "FC901",
+        "880"
+      ],
+      [
+        "FC902",
+        "1760"
+      ]
+    ]
+  },
+  {
+    "query": "交接暗号是什么？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "交接说明",
+        "星河灯塔"
+      ]
+    ]
+  },
+  {
+    "query": "结课徽章叫什么？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "训练营",
+        "青松之星"
+      ]
+    ]
+  },
+  {
+    "query": "松林站的任务卡是什么？",
+    "status": "retrieved",
+    "terms": [
+      [
+        "模拟场景",
+        "白鹭"
+      ]
+    ]
+  },
+  {
+    "query": "FC909电池保修多久？",
+    "status": "abstain",
+    "terms": []
+  },
+  {
+    "query": "FC901今天还有多少库存？",
+    "status": "abstain",
+    "terms": []
+  },
+  {
+    "query": "FC902的实时位置在哪里？",
+    "status": "abstain",
+    "terms": []
+  },
+  {
+    "query": "FC901的订单发货了吗？",
+    "status": "abstain",
+    "terms": []
+  },
+  {
+    "query": "电池保修多久？",
+    "status": "clarify",
+    "terms": []
+  }
+]

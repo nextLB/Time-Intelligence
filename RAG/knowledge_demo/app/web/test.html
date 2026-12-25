@@ -1,0 +1,63 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>林舟模拟资料 · 知识库检索测试</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;width:min(94%,940px);background:#f3f6f7;color:#18353c;font:16px/1.7 "Microsoft YaHei",sans-serif;padding:5vh 0}header,.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}small,#health{color:#176e64}h1{font-size:28px;margin:8px 0}article,form{background:white;border:1px solid #d9e3e4;border-radius:15px;padding:20px;margin:14px 0}textarea,button,input,select{font:inherit;color:inherit;border:1px solid #cddadd;border-radius:8px;padding:7px 12px;background:white}textarea{width:100%;resize:vertical;padding:14px;margin-bottom:8px}button{cursor:pointer}button:hover{background:#e6f3ef}button:disabled{opacity:.6}#go{background:#09695d;color:white;padding:8px 30px}#examples button{font-size:14px;margin:4px}pre{font:15px/1.8 "Microsoft YaHei",sans-serif;white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}#status{margin:20px 0}h3{margin:0;font-size:17px}details{margin:10px 0}input{max-width:100%}
+</style>
+<header><small><a href="/">← 文档管理</a>　/　检索测试</small><span id="health">连接中…</span></header>
+<h1>知识库检索测试</h1>每次独立检索，展示原文和出处。默认仅本地检索，可选择用模型生成回答。
+<form id="form" autocomplete="off">
+<div style="background:#edf7f4;padding:14px;border-radius:10px;margin-bottom:14px">
+<label><input type="checkbox" id="use" style="accent-color:#09695d;width:18px;height:18px"> <b>接入大模型 API</b></label>　<small id="hint">关闭 · 仅本地检索</small>
+<div id="settings" hidden>
+<div class="row" style="margin-top:12px"><select aria-label="服务商" id="provider"><option>DeepSeek</option><option>OpenAI</option><option>Ollama</option></select><input id="model" placeholder="模型名" aria-label="模型名" style="flex:1"><input id="key" type="password" placeholder="API Key（仅当前页）" autocomplete="off" style="flex:1"></div>
+<small id="notice"></small></div></div><textarea id="q" rows="3" required maxlength="2048" placeholder="输入业务问题，按 Ctrl + Enter 检索"></textarea>
+<div class="row"><div><select id="mode"><option value="business/">业务检索</option><option value="">通用检索</option></select>　返回 <input type="number" min="1" max="10" value="4" id="k" style="width:70px"> 条</div><button id="go">检索</button></div>
+<details id="auth" hidden><summary>服务令牌</summary><input id="token" type="password" autocomplete="off" placeholder="RAG_SERVICE_TOKEN"></details></form>
+<div id="examples"></div><div id="status" role="status"></div><section id="answer"></section><main></main>
+<script>
+const el=s=>document.querySelector(s), make=(tag,t,parent)=>{let n=document.createElement(tag);n.textContent=t;parent.append(n);return n}
+function settings(reset){
+const on=el('#use').checked,p=el('#provider').value,local=p==='Ollama'
+el('#settings').hidden=!on;el('#hint').textContent=on?'开启 · 检索后生成回答':'关闭 · 仅本地检索'
+el('#go').textContent=on?'检索并生成':'检索'
+el('#key').hidden=local;el('#key').required=on&&!local;el('#model').required=on
+if(reset||!on)el('#key').value=''
+if(reset)el('#model').value={DeepSeek:'deepseek-chat',OpenAI:'gpt-4.1-mini',Ollama:''}[p]
+el('#notice').textContent=local?'通过本机 11434 端口调用 Ollama，请填写已安装模型名。':'提交后问题和命中原文将发送到 '+p+'，可能产生费用。密钥不写入文件。'
+el('#answer').replaceChildren()
+}
+el('#use').onchange=()=>settings(false);el('#provider').onchange=()=>settings(true)
+el('#use').checked=false;settings(true)
+async function api(path,body){
+let headers={'Content-Type':'application/json','X-RAG-Test':'1'},token=el('#token').value
+if(token)headers.Authorization='Bearer '+token
+let r=await fetch(path,{method:body?'POST':'GET',headers,body:JSON.stringify(body)})
+if(r.status===401){el('#auth').hidden=false;el('#auth').open=true;throw Error('请填写服务令牌后重试')}
+let a=await r.json();if(!r.ok)throw Error(a.error?.message||'服务暂不可用');return a}
+api('/health/ready').then(a=>el('#health').textContent='已就绪 · '+a.docs+' 篇文档 · '+a.chunks+' 个分块').catch(()=>el('#health').textContent='服务未就绪')
+for(let [t,q] of [['跨型号对比','FC901和FC902的电池保修时间和循环次数分别是多少？'],['保养计划','FC901的电机需要多久检修和更换？'],['安全条款','FC902遇到电池鼓包，安全操作有什么要求？'],['信息不足','电池保修多久？'],['缺少台账','FC901今天还有多少库存？']]){
+let b=make('button',t,el('#examples'));b.onclick=()=>{el('#q').value=q;el('#form').requestSubmit()}}
+el('#q').onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter')el('#form').requestSubmit()}
+el('#form').onsubmit=async e=>{
+e.preventDefault();let go=el('#go'),s=el('#status'),main=el('main')
+if(go.disabled)return
+let on=el('#use').checked,query=el('#q').value,box=el('#answer')
+box.replaceChildren()
+let controls=document.querySelectorAll('form input,form select,form textarea,button')
+controls.forEach(x=>x.disabled=true);s.textContent='检索中…';main.replaceChildren()
+try{let a=await api('/v1/'+el('#mode').value+'search',{query:el('#q').value,top_k:Number(el('#k').value),use_cache:false})
+s.textContent=({abstain:'缺少依据',clarify:'需要补充信息',retrieved:'命中候选'}[a.status]||'通用检索')+' · '+a.hits.length+' 条 · '+a.timings_ms.total+' ms　'+(a.reason||'')
+for(let [i,h] of a.hits.entries()){let c=h.citation,p=make('article','',main);make('h3',(i+1)+'　'+c.title,p);make('small',(c.location||'第 '+c.page_label+' 页')+'　'+(c.section||'')+'　精排原分 '+h.scores.rerank.toFixed(2),p);make('pre',h.text,p)
+let b=make('button','查看相邻原文',p),d=make('pre','',p);b.onclick=async()=>{if(d.textContent){d.textContent='';return}try{let f=await api('/v1/fetch',{chunk_ids:[h.chunk_id],expand:'neighbors'});d.textContent=f.chunks.map(x=>x.text||x.document).join('\n\n')}catch(err){d.textContent=err.message}}
+let z=make('details','',p);make('summary','引用信息',z);make('pre',JSON.stringify({chunk_id:h.chunk_id,...c},null,2),z)}
+if(on&&a.hits.length&&!['abstain','clarify'].includes(a.status)){
+let card=make('article','',box),provider=el('#provider').value
+make('h3',provider+' · 模型回答',card)
+let answer=make('pre','正在生成，原文可在下方查看…',card)
+try{let out=await api('/test/answer',{provider,key:el('#key').value,model:el('#model').value,query,evidence:a.hits.map(h=>h.citation.title+' '+(h.citation.location||'第'+h.citation.page_label+'页')+' '+h.text)})
+answer.textContent=out.answer}catch(err){answer.textContent=err.message+' 已保留检索结果。'}
+}else if(on)s.textContent+=' 未调用模型。'
+}catch(err){s.textContent=err.message}finally{controls.forEach(x=>x.disabled=false)}}
+</script></html>
+
+

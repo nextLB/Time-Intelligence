@@ -1,0 +1,29 @@
+name: ti-rag-demo
+services:
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.25
+    command: etcd --advertise-client-urls=http://etcd:2379 --listen-client-urls=http://0.0.0.0:2379 --data-dir=/etcd
+    volumes: ["metadata:/etcd"]
+  minio:
+    image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z
+    command: server /data
+    volumes: ["objects:/data"]
+  milvus:
+    image: milvusdb/milvus:v3.0.8
+    command: ["milvus", "run", "standalone"]
+    depends_on: [etcd, minio]
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+    ports:
+      - "127.0.0.1:29531:19530"
+    volumes: ["index:/var/lib/milvus"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 5s
+      timeout: 4s
+      retries: 40
+volumes:
+  metadata:
+  objects:
+  index:

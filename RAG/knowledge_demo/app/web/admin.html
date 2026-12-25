@@ -1,0 +1,82 @@
+<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RAG Demo · 知识库管理</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7f9;color:#182b38;font:14px/1.6 "Microsoft YaHei",sans-serif}header{background:#102e35;color:white}nav,main{max-width:1240px;margin:auto;padding:0 32px}nav,.bar,.tools,.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap}nav{min-height:72px;gap:22px}nav b{font-size:19px;letter-spacing:.5px}nav b:before{content:'▤';color:#82e2cf;margin-right:12px;font-size:23px}button,input,select,a{font:inherit;color:inherit}a{text-decoration:none}button,a{cursor:pointer;border:1px solid #dce4e8;border-radius:7px;background:white;padding:8px 15px}button:hover,a:hover{background:#eff8f6}button:disabled{opacity:.45;cursor:default}nav button,nav a{border:0;background:transparent;color:#bdcfd1;padding:8px 12px}nav button.active,nav button:hover,nav a:hover{background:#295058;color:white}.spacer{flex:1}.primary{background:#087566;color:white;border-color:#087566}.primary:hover{background:#085d52}.red{color:#ac3937}.dim,small{color:#637786;font-size:13px}.bar{justify-content:space-between;margin:30px 0 20px}h1{font-size:26px;margin:0 0 4px}h2{font-size:18px;margin:0 0 12px}section,dialog{background:white;border:1px solid #dfe6eb;border-radius:12px;box-shadow:0 2px 5px #122a3605}section{margin-bottom:18px;overflow:hidden}.tools,.pad{padding:18px 20px}input,select{padding:9px 12px;border:1px solid #ccd8df;border-radius:6px;background:white}input[type=search]{flex:1;min-width:180px}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}th,td{border-top:1px solid #e8edf0;padding:13px 18px}th{color:#5d7383;background:#f7f9fb;font-weight:500;font-size:13px}td:first-child{max-width:500px;white-space:normal;overflow-wrap:anywhere}td small{display:block;margin-top:4px}td button{border:0;color:#087566;padding:4px 9px}.tag{color:#23625d;background:#eaf6f3;font-size:12px;border-radius:4px;padding:4px 8px}dialog{color:inherit;width:min(94vw,530px);padding:26px}dialog::backdrop{background:#132e4066}dialog input{width:100%;margin:8px 0 14px}dialog .actions{justify-content:flex-end;margin-top:22px}progress{accent-color:#087566;width:100%;height:12px}#job{border-left:4px solid #087566}#job.failed{border-left-color:#b44232}#job b{margin-right:16px}#err{background:#ffedeb;color:#932d23;padding:12px}#connection{color:#8de1ce;font-size:12px}#pagination{justify-content:flex-end}#pagination span{margin-right:auto}.scroll{overflow:auto}main{padding-bottom:42px}@media(max-width:760px){nav,main{padding:12px}nav{gap:3px}nav b{width:100%}.bar{margin:10px 0}td,th{padding:10px}.tools{padding:12px}}
+</style>
+<header><nav><b>RAG Demo · 模拟资料</b><button data-tab="docs" class="active">文档管理</button><button data-tab="tasks">入库任务</button><button data-tab="backups">备份与恢复</button><a href="/test">检索测试 ↗</a><span class="spacer"></span><span id="connection">正在连接</span></nav></header>
+<main><div class="bar"><div><h1 id="heading">文档管理</h1><div class="dim" id="stats"></div></div><div class="actions"><button id="backup">创建备份</button><button class="primary" id="upload">＋ 上传文档</button></div></div>
+<section id="login" hidden class="pad"><input type="password" id="token" placeholder="输入服务令牌"><button id="enter">连接</button></section>
+<section id="err" hidden></section><section id="job" class="pad" hidden role="status"></section>
+<section><div class="tools" id="tools"><input type="search" placeholder="搜索标题、文件名或分类路径" id="search"><select id="kind"><option value="">全部格式</option><option>PDF</option><option>DOCX</option><option>TXT</option><option>CSV</option><option>XLSX</option><option>XLS</option><option>PPTX</option><option>PPT</option><option>MD</option></select><button id="refresh">刷新</button></div>
+<div class="scroll"><table><thead></thead><tbody></tbody></table></div><div class="tools" id="pagination"></div></section>
+<div class="dim" id="note"></div></main>
+<dialog><form id="edit"><h2 id="action"></h2><p id="info"></p><div id="files"><input id="file" type="file" accept=".txt,.csv,.docx,.pdf,.xls,.xlsx,.ppt,.pptx,.md,.markdown"><label id="folder">分类目录（选填）<input id="category" placeholder="例如　产品手册/大疆/FC30"></label><small>支持 PDF、DOCX、TXT、CSV、Excel（xls / xlsx）、PowerPoint（ppt / pptx）、Markdown（md / markdown）。每批最多 20 个文件，总请求小于 128 MiB。</small></div><div class="actions"><button id="cancel" type="button">取消</button><button class="primary" id="confirm">确认</button></div></form></dialog>
+<script>
+const $=s=>document.querySelector(s), el=(p,t,s='',cl='')=>{let a=document.createElement(t);a.textContent=s;a.className=cl;p.append(a);return a}
+const names={upload:'上传并入库',update:'更新文档',delete:'删除文档',backup:'创建备份',restore:'恢复备份'},states={running:'执行中',done:'已完成',failed:'失败',interrupted:'中断'}
+let db,tab='docs',page=0,busy=false,mode,id,rev,timer,waiting=false,seq=0
+function error(s){$('#err').hidden=!s;$('#err').textContent=s}
+async function api(url,body,download=false){
+ let h={'X-DS3':'1'};if($('#token').value)h.Authorization='Bearer '+$('#token').value
+ let r=await fetch('/manage'+url,{method:body?'POST':'GET',headers:h,body,cache:'no-store'})
+ if(r.status===401){$('#login').hidden=false;throw Error('需要有效服务令牌')}
+ if(!r.ok){let a=await r.json();throw Error(a.detail||a.error?.message||'请求失败')}
+ return download?r.blob():r.json()}
+function btn(p,t,fn,disabled=false,cl=''){let b=el(p,'button',t,cl);b.disabled=disabled;b.onclick=fn;return b}
+function openBox(act,d={}){
+ if(!db||busy)return
+ mode=act;id=d.doc_id||d.id;rev=db.version;$('#edit').reset()
+ $('#action').textContent=names[act];$('#confirm').textContent=names[act]
+ $('#info').textContent=({upload:'上传后自动解析和增量编码。整批通过检查后发布，重复文件将取消本批操作。',update:'选择同格式的新文件，将保留原路径：'+d.rel_path,delete:'从当前知识库及检索结果中移除 '+d.rel_path+'。历史版本仍然保留。',backup:'将当前全部文档、解析结果、账本和向量打包到本机 backups 目录，不含模型。',restore:'将用备份 '+id+' 替换当前全部文档和索引。建议先备份当前库。'})[act]
+ $('#files').hidden=!['upload','update'].includes(act);$('#file').multiple=act==='upload';$('#file').required=!$('#files').hidden;$('#folder').hidden=act!=='upload';$('dialog').showModal()
+}
+$('#edit').onsubmit=async e=>{
+ e.preventDefault();let form=new FormData();form.set('version',rev)
+ if(id)form.set(mode==='restore'?'backup':'id',id)
+ if(mode==='upload')form.set('category',$('#category').value)
+ for(let f of $('#file').files)form.append('file',f)
+ $('dialog').close();waiting=true;error('');$('#connection').textContent='正在提交…';render()
+ try{await api('/'+mode,form)}catch(e){error(e.message)}
+ finally{waiting=false;await reload()}}
+function render(){
+ if(!db)return
+ let j=db.jobs[0],box=$('#job');busy=waiting||j?.status==='running'
+ $('#upload').disabled=$('#backup').disabled=busy
+ $('#heading').textContent=$('[data-tab="'+tab+'"]').textContent
+ $('#stats').textContent=db.docs.length+' 篇文档　/　'+db.stats.chunks.toLocaleString()+' 个分块　/　'+db.stats.sections.toLocaleString()+' 个章节'
+ box.hidden=!j;box.replaceChildren()
+ if(j){box.className='pad '+j.status;el(box,'b',names[j.action]+' · '+states[j.status]);el(box,'span',j.message+(j.encoded!==undefined?'　新增编码 '+j.encoded+' 块':''));if(j.status==='running'){let bar=el(box,'progress');bar.max=100;bar.value=j.percent;el(box,'small',j.percent+'% · 当前版本仍可检索')}}
+ $('#tools').hidden=tab!=='docs';$('#tools').style.display=tab==='docs'?'flex':'none'
+ let headings={docs:['文档与路径','格式','页 / 表','分块','大小','操作'],tasks:['任务与文件','状态','进度','结果'],backups:['备份编号','来源版本','大小','操作']}
+ let head=$('thead'),body=$('tbody');head.replaceChildren();body.replaceChildren()
+ let tr=el(head,'tr');headings[tab].forEach(t=>el(tr,'th',t))
+ let q=$('#search').value.toLowerCase(),k=$('#kind').value
+ let rows=tab==='docs'?db.docs.filter(d=>(!k||d.kind.toUpperCase()===k)&&(d.title+' '+d.rel_path).toLowerCase().includes(q)):tab==='tasks'?db.jobs:db.backups
+ page=Math.max(0,Math.min(page,Math.ceil(rows.length/12)-1))
+ for(let d of rows.slice(page*12,page*12+12)){
+   let r=el(body,'tr'),cell=t=>el(r,'td',t)
+   if(tab==='docs'){
+     let a=cell();el(a,'b',d.title);el(a,'small',d.rel_path)
+     el(cell(),'span',d.kind.toUpperCase(),'tag');cell(d.kind==='md'?'—':d.pages+({xls:' 张表',xlsx:' 张表',ppt:' 张',pptx:' 张'}[d.kind]||''));cell(d.chunks);cell(Math.ceil(d.size/1024)+' KB')
+     let ops=cell();btn(ops,'更新',()=>openBox('update',d),busy);btn(ops,'删除',()=>openBox('delete',d),busy,'red')
+   }else if(tab==='tasks'){
+     let a=cell(names[d.action]+' · '+d.id);el(a,'small',d.files.join('、'));cell(states[d.status]);cell(d.percent+'%');cell(d.message)
+   }else{
+     cell(d.id);cell(d.version);cell((d.size/1048576).toFixed(1)+' MB');let a=cell()
+     btn(a,'下载',async()=>{try{let blob=await api('/backup/'+d.id,null,true);let link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=d.id+'.zip';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000)}catch(e){error(e.message)}})
+     btn(a,'恢复',()=>openBox('restore',d),busy)
+   }
+ }
+ if(!rows.length)el(el(body,'tr'),'td','暂无记录').colSpan=headings[tab].length
+ let p=$('#pagination');p.replaceChildren();el(p,'span','共 '+rows.length+' 条　·　第 '+(page+1)+' 页','dim');btn(p,'上一页',()=>{page--;render()},!page);btn(p,'下一页',()=>{page++;render()},(page+1)*12>=rows.length)
+ $('#note').textContent='当前版本 '+db.version+'　·　'+db.stats.collection+'　·　仅本机访问。备份包含原始资料，请妥善保管。'
+}
+async function reload(){
+ let ticket=++seq;clearTimeout(timer)
+ try{let data=await api('');if(seq!==ticket)return;db=data;$('#login').hidden=true;$('#connection').textContent='● 本机已连接';render()}
+ catch(e){error(e.message);$('#connection').textContent='未连接'}
+ finally{if(ticket===seq)timer=setTimeout(reload,busy?1100:15000)}}
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{document.querySelector('nav .active').classList.remove('active');b.classList.add('active');tab=b.dataset.tab;page=0;render()})
+$('#cancel').onclick=()=>$('dialog').close();$('#upload').onclick=()=>openBox('upload');$('#backup').onclick=()=>openBox('backup')
+$('#search').oninput=$('#kind').onchange=()=>{page=0;render()};$('#refresh').onclick=$('#enter').onclick=()=>{error('');reload()};reload()
+</script></html>
+

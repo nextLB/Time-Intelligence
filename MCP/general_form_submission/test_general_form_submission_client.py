@@ -105,7 +105,7 @@ DINGTALK_CLIENT_SECRET = "Jb62fhFXPku0BHzj7e6s_U5oN7dSQfqcPULtq8i-2awi5NVzedjlZV
   3     加班                  attendance.batchovertime  (Let's not worry about it for now, since the form styles are inconsistent.)
   4     报销                  RecipientAccountField     (Let's not worry about it for now, since the form styles are inconsistent.)
   5     备用金申请            InvoiceField、RecipientAccountField   (Let's not worry about it for now, since the form styles are inconsistent.)
-  6     付款申请              RecipientAccountField、dingtalk.businessFinance.payment
+  6     付款申请              RecipientAccountField、dingtalk.businessFinance.payment   (over)
   7     出差                  alitrip.business
   8     外出                  attendance.goout      (over)
   9     调岗申请              hrm.transfer

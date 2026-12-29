@@ -473,6 +473,21 @@ class FileReceiveManager:
 
             self._active = None
 
+        # 登记刚上传完成的文件：下一轮推理会以临时 SystemMessage
+        # 提醒模型优先读取这些新附件（不写入永久历史）。
+        try:
+            self.session.note_uploaded_file(
+                file_name=state.file_name or state.stored_name,
+                stored_name=stored_name,
+                size=state.declared_size,
+            )
+        except Exception:
+            logger.exception(
+                "登记新上传文件提示失败 "
+                f"user_id={self.session.user_id} "
+                f"upload_id={state.upload_id}"
+            )
+
         logger.info(
             "文件接收完成 "
             f"user_id={self.session.user_id} "

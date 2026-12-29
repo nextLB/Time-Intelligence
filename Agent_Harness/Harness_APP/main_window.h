@@ -71,9 +71,11 @@ struct BackendUiRefs {
     // 多模态图片附件
     QPushButton *attachButton = nullptr;
     QWidget *attachmentBar = nullptr;
+    QWidget *attachmentScroll = nullptr;
 
     // 文件附件与上传进度
     QWidget *fileAttachmentBar = nullptr;
+    QWidget *fileAttachmentScroll = nullptr;
     QWidget *uploadProgressRow = nullptr;
     QLabel *uploadFileNameLabel = nullptr;
     QProgressBar *uploadProgressBar = nullptr;

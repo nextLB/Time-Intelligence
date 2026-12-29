@@ -1,5 +1,7 @@
 #include "backend_file_attachments.h"
 
+#include "client_config.h"
+
 #include <QFileInfo>
 #include <QFontMetrics>
 #include <QHBoxLayout>
@@ -13,8 +15,9 @@
 
 namespace {
 
-// 一次只允许一个文件（PDF/TXT/CSV/DOCX/PPTX/XLSX/XLS）。
-constexpr int kMaxFiles = 1;
+// 单次最多可选择的文件数量（PDF/TXT/CSV/DOCX/PPTX/XLSX/XLS），
+// 统一在 client_config.h 中配置。
+constexpr int kMaxFiles = ClientConfig::kMaxFiles;
 
 const QStringList &allowedSuffixes()
 {
@@ -95,6 +98,13 @@ void BackendFileAttachments::setContainer(QWidget *attachmentBar)
 }
 
 
+void BackendFileAttachments::setScrollContainer(QWidget *scroll)
+{
+    m_scrollContainer = scroll;
+    render();
+}
+
+
 void BackendFileAttachments::addFile(const QString &path)
 {
     if (m_locked) {
@@ -102,7 +112,10 @@ void BackendFileAttachments::addFile(const QString &path)
     }
 
     if (m_files.size() >= kMaxFiles) {
-        notify("一次只能上传一个文件，请先移除已选文件");
+        notify(
+            QString("最多上传 %1 个文件，请先移除已选文件")
+                .arg(kMaxFiles)
+        );
         return;
     }
 
@@ -166,6 +179,12 @@ PendingFile BackendFileAttachments::first() const
 }
 
 
+QList<PendingFile> BackendFileAttachments::allFiles() const
+{
+    return m_files;
+}
+
+
 void BackendFileAttachments::setLocked(bool locked)
 {
     if (m_locked == locked) {
@@ -222,6 +241,11 @@ void BackendFileAttachments::render()
 
     if (m_files.isEmpty()) {
         m_attachmentBar->hide();
+
+        if (m_scrollContainer) {
+            m_scrollContainer->hide();
+        }
+
         return;
     }
 
@@ -308,6 +332,10 @@ void BackendFileAttachments::render()
 
     layout->addStretch(1);
     m_attachmentBar->show();
+
+    if (m_scrollContainer) {
+        m_scrollContainer->show();
+    }
 }
 
 

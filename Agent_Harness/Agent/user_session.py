@@ -28,6 +28,7 @@ from config import (
     HISTORY_ENABLED,
     HISTORY_ROOT_DIR,
     MAX_TOOL_ROUNDS,
+    MULTIMODAL_BATCH_MAX_BYTES,
     RAG_ENABLED,
     RAG_TOP_K,
     SYSTEM_PROMPT,
@@ -187,6 +188,11 @@ class UserSession:
         # 引擎侧工具执行前，请求客户端弹窗确认
         self.pending_confirmations: dict[str, dict] = {}
         self.pending_confirmations_lock = threading.Lock()
+
+        # 刚上传完成、尚未提醒模型读取的会话文件；
+        # 只在下一轮推理中以临时 SystemMessage 注入，不写入永久历史。
+        self.pending_uploaded_files: list[dict] = []
+        self.pending_uploaded_files_lock = threading.Lock()
 
         # 单会话推理并发保护
         self.infer_lock = threading.Lock()
@@ -601,6 +607,7 @@ class UserSession:
 
     def _start_new_conversation(self) -> None:
         """重置为新的空会话（不保存旧会话）。"""
+        self.clear_pending_uploaded_files()
         self.messages = [self._build_system_message()]
         self.history_dirty = False
 
@@ -690,6 +697,7 @@ class UserSession:
             raise RuntimeError("当前会话保存失败，无法切换对话")
 
         self._apply_records(records)
+        self.clear_pending_uploaded_files()
 
         self.conversation_id = (
             data.get("conversation_id") or conversation_id
@@ -764,6 +772,103 @@ class UserSession:
 
         return True
 
+
+    # --------------------------------------------------------
+    # 刚上传文件的临时提示（仅用于下一轮推理）
+    # --------------------------------------------------------
+
+    def note_uploaded_file(
+        self,
+        file_name: str,
+        stored_name: str,
+        size: int = 0,
+    ) -> None:
+        """登记一个刚上传完成的会话文件，供下一轮推理提醒模型读取。"""
+        stored_name = str(stored_name or "").strip()
+
+        if not stored_name:
+            return
+
+        record = {
+            "conversation_id": str(self.conversation_id or ""),
+            "file_name": str(file_name or stored_name),
+            "stored_name": stored_name,
+            "size": int(size or 0),
+        }
+
+        with self.pending_uploaded_files_lock:
+            # 同一会话附件重复登记时只保留最新一条。
+            self.pending_uploaded_files = [
+                item
+                for item in self.pending_uploaded_files
+                if item.get("stored_name") != stored_name
+            ]
+            self.pending_uploaded_files.append(record)
+
+    def clear_pending_uploaded_files(self) -> None:
+        with self.pending_uploaded_files_lock:
+            self.pending_uploaded_files.clear()
+
+    def take_pending_uploaded_files(self) -> list[dict]:
+        """取出当前会话待提示的上传文件并清空列表。"""
+        current_id = str(self.conversation_id or "")
+
+        with self.pending_uploaded_files_lock:
+            records = list(self.pending_uploaded_files)
+            self.pending_uploaded_files.clear()
+
+        return [
+            item
+            for item in records
+            if str(item.get("conversation_id") or "") == current_id
+        ]
+
+    def _build_uploaded_files_hint(
+        self,
+        records: list[dict],
+    ) -> str:
+        """生成“本轮刚上传文件”的临时 SystemMessage 文案。"""
+        if not records:
+            return ""
+
+        lines: list[str] = []
+
+        for index, item in enumerate(records, start=1):
+            shown_name = str(
+                item.get("file_name")
+                or item.get("stored_name")
+                or ""
+            )
+            stored_name = str(item.get("stored_name") or "")
+            size = int(item.get("size") or 0)
+
+            if size > 0:
+                size_mb = size / (1024 * 1024)
+                lines.append(
+                    f"{index}. {shown_name}"
+                    f"（会话附件名：{stored_name}，"
+                    f"{size_mb:.2f}MB）"
+                )
+            else:
+                lines.append(
+                    f"{index}. {shown_name}"
+                    f"（会话附件名：{stored_name}）"
+                )
+
+        file_list = "\n".join(lines)
+
+        return (
+            "用户刚刚通过 App 在本对话上传了以下文件"
+            "（已保存为当前会话附件）：\n"
+            f"{file_list}\n\n"
+            "请优先处理这些新上传的文件：直接使用 "
+            "read_conversation_file 逐个读取（file_name 填上面的"
+            "会话附件名）并综合理解后再回答；需要确认完整附件列表时可先"
+            "调用 list_conversation_files。如果用户本轮消息比较含糊"
+            "（如“理解一下”“解释一下”“看看这个”“这些文件”），"
+            "应理解为针对这些新上传的文件，而不是历史对话中的旧内容。"
+            "如果用户本轮问题与这些文件无关，可忽略本提示。"
+        )
 
     # --------------------------------------------------------
     # 客户端工具（App 侧执行）
@@ -1328,8 +1433,12 @@ class UserSession:
         self.send_engine_status("thinking", "正在推理…")
 
         # 构造本轮实际送给模型的上下文：
-        # 参考资料作为临时 SystemMessage 插在当前问题之前，
-        # 只用于本次推理，不写入永久历史
+        # 参考资料 / 刚上传文件提示作为临时 SystemMessage
+        # 插在当前问题之前，只用于本次推理，不写入永久历史
+        uploaded_files_hint = self._build_uploaded_files_hint(
+            self.take_pending_uploaded_files()
+        )
+
         input_messages = list(self.messages)
         if rag_context:
             input_messages.insert(
@@ -1341,6 +1450,12 @@ class UserSession:
                         f"{rag_context}"
                     )
                 ),
+            )
+
+        if uploaded_files_hint:
+            input_messages.insert(
+                len(input_messages) - 1,
+                SystemMessage(content=uploaded_files_hint),
             )
 
         total_usage = {
@@ -1516,6 +1631,136 @@ class UserSession:
 
         return saved
 
+    # --------------------------------------------------------
+    # 多模态图片分批（超出单次请求体上限时使用）
+    # --------------------------------------------------------
+
+    @staticmethod
+    def _image_raw_bytes(image: dict) -> int:
+        """估算/读取单张图片解码后的原始字节数。"""
+        raw_bytes = image.get("raw_bytes")
+
+        if isinstance(raw_bytes, int) and raw_bytes > 0:
+            return raw_bytes
+
+        data = image.get("data") or ""
+
+        if not isinstance(data, str):
+            return 0
+
+        return (len(data) * 3) // 4
+
+    def _split_image_batches(
+        self,
+        images: list[dict],
+        max_bytes: int,
+    ) -> list[list[dict]]:
+        """按原始字节预算把图片拆成多批；单张超限时单独成批。"""
+        batches: list[list[dict]] = []
+        current: list[dict] = []
+        current_bytes = 0
+
+        for image in images:
+            size = self._image_raw_bytes(image)
+
+            if current and current_bytes + size > max_bytes:
+                batches.append(current)
+                current = []
+                current_bytes = 0
+
+            current.append(image)
+            current_bytes += size
+
+        if current:
+            batches.append(current)
+
+        return batches
+
+    def _analyze_multimodal_batches(
+        self,
+        text: str,
+        batches: list[list[dict]],
+        total_usage: dict,
+    ) -> str:
+        """按批调用模型提取图片信息，返回各批记录供最终汇总。
+
+        分批调用不绑定工具，只做图片内容记录；最终回答仍由
+        带工具的 LangGraph 流程根据这些记录生成。
+        """
+        total_images = sum(len(batch) for batch in batches)
+        question = text.strip() or "请描述这些图片。"
+        history = list(self.messages[:-1])
+        parts: list[str] = []
+        seen = 0
+
+        for batch_index, batch in enumerate(batches, start=1):
+            if not self.alive:
+                return ""
+
+            start_no = seen + 1
+            end_no = seen + len(batch)
+            seen = end_no
+
+            self.send_engine_status(
+                "thinking",
+                f"正在分批分析图片（第 {batch_index}/"
+                f"{len(batches)} 批）…",
+            )
+
+            prompt = (
+                f"用户本轮一共发送了 {total_images} 张图片，"
+                f"这里是其中的第 {start_no}-{end_no} 张"
+                f"（第 {batch_index}/{len(batches)} 批）。\n"
+                f"用户的问题或指令：{question}\n"
+                "请只针对这一批图片进行观察，提取与用户问题相关的"
+                "信息（如图片中的文字、界面、表格、数据、物体等），"
+                "用条理清晰的中文记录，供后续与其他批次的结果一起"
+                "汇总。不要调用工具，也不要直接回答用户问题。"
+            )
+
+            content: list[dict] = [
+                {"type": "text", "text": prompt},
+            ]
+
+            for image in batch:
+                data = image.get("data") or ""
+                mime = image.get("mime") or "image/jpeg"
+
+                if not data:
+                    continue
+
+                content.append({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:{mime};base64,{data}",
+                    },
+                })
+
+            messages = history + [HumanMessage(content=content)]
+            response = self.llm.invoke(messages)
+
+            if not self.alive:
+                return ""
+
+            self._accumulate_usage(response, total_usage)
+
+            part_text = self._content_to_text(
+                getattr(response, "content", "")
+            ).strip()
+
+            parts.append(
+                f"【第 {batch_index} 批：第 {start_no}-{end_no} 张】\n"
+                f"{part_text}"
+            )
+
+            logger.info(
+                f"user_id={self.user_id} 图片分批分析完成 "
+                f"batch={batch_index}/{len(batches)} "
+                f"images={len(batch)} chars={len(part_text)}"
+            )
+
+        return "\n\n".join(parts)
+
     def handle_multimodal_hybrid(
         self,
         text: str,
@@ -1547,6 +1792,27 @@ class UserSession:
             images,
         )
 
+        # 图片总量超过单次请求预算时，拆分为多批分别请求模型，
+        # 避免触发上游请求体大小限制（如 DeepSeek 的 48MiB）。
+        valid_images = [
+            image
+            for image in (images or [])
+            if isinstance(image, dict) and image.get("data")
+        ]
+        image_batches: list[list[dict]] = []
+
+        if (
+            len(valid_images) > 1
+            and sum(
+                self._image_raw_bytes(image)
+                for image in valid_images
+            ) > MULTIMODAL_BATCH_MAX_BYTES
+        ):
+            image_batches = self._split_image_batches(
+                valid_images,
+                MULTIMODAL_BATCH_MAX_BYTES,
+            )
+
         if rag_context:
             input_messages.insert(
                 len(input_messages) - 1,
@@ -1565,6 +1831,17 @@ class UserSession:
 
         self.send_engine_status("thinking", "正在推理…")
 
+        # 本轮刚上传的文件（若图文混发）同样以临时 SystemMessage 提示模型。
+        uploaded_files_hint = self._build_uploaded_files_hint(
+            self.take_pending_uploaded_files()
+        )
+
+        if uploaded_files_hint:
+            input_messages.insert(
+                len(input_messages) - 1,
+                SystemMessage(content=uploaded_files_hint),
+            )
+
         total_usage = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -1575,6 +1852,63 @@ class UserSession:
         first_delta_sent = False
 
         try:
+            if len(image_batches) > 1:
+                self.send_engine_status(
+                    "thinking",
+                    f"正在分批分析 {len(valid_images)} 张图片"
+                    f"（共 {len(image_batches)} 批）…",
+                )
+
+                batch_notes = self._analyze_multimodal_batches(
+                    display_text,
+                    image_batches,
+                    total_usage,
+                )
+
+                if not self.alive:
+                    return
+
+                # 最终汇总只用文本：原始图片已分批查看，避免再次
+                # 构造超大请求；永久历史仍然只保存 display_text。
+                input_messages = list(self.messages)
+
+                if rag_context:
+                    input_messages.insert(
+                        len(input_messages) - 1,
+                        SystemMessage(
+                            content=(
+                                "以下是与用户问题相关的参考资料，"
+                                "请结合资料回答；若资料与问题无关可忽略：\n\n"
+                                f"{rag_context}"
+                            )
+                        ),
+                    )
+
+                input_messages.insert(
+                    len(input_messages) - 1,
+                    SystemMessage(
+                        content=(
+                            "以下是你对用户本轮发送的图片分批查看后"
+                            "得到的记录（图片共 "
+                            f"{len(valid_images)} 张，分 "
+                            f"{len(image_batches)} 批）。请结合这些记录"
+                            "和用户问题生成最终回答；若记录与问题无关可忽略：\n\n"
+                            f"{batch_notes}"
+                        )
+                    ),
+                )
+
+                if uploaded_files_hint:
+                    input_messages.insert(
+                        len(input_messages) - 1,
+                        SystemMessage(content=uploaded_files_hint),
+                    )
+
+                self.send_engine_status(
+                    "generating",
+                    "正在汇总生成回答…",
+                )
+
             for mode, payload in self.app.stream(
                 {
                     "messages": input_messages,

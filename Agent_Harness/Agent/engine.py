@@ -342,7 +342,8 @@ class AgentEngine:
     ) -> None:
         session = None
         account = None
-        buffer = b""
+        # bytearray 线性追加，避免大请求（多模态图片 Base64）反复拼接 bytes。
+        buffer = bytearray()
         connection_id = self._allocate_connection_id()
 
         try:
@@ -352,10 +353,16 @@ class AgentEngine:
                 if not data:
                     break
 
-                buffer += data
+                buffer.extend(data)
 
-                while b"\n" in buffer:
-                    line, buffer = buffer.split(b"\n", 1)
+                while True:
+                    newline = buffer.find(b"\n")
+
+                    if newline < 0:
+                        break
+
+                    line = bytes(buffer[:newline])
+                    del buffer[:newline + 1]
 
                     if not line.strip():
                         continue
@@ -1513,6 +1520,7 @@ class AgentEngine:
                     or "image/jpeg"
                 ),
                 "data": data,
+                "raw_bytes": size,
             })
 
         if total_bytes > MULTIMODAL_MAX_TOTAL_BYTES:

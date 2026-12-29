@@ -81,8 +81,10 @@ HOST = "0.0.0.0"
 
 PORT = 9000
 
-# 单次 recv 缓冲区大小
-RECV_SIZE = 4096
+# 单次 recv 读取块大小。
+# 多模态图片以单行 JSONL 传输，体积可能达到几十 MB；
+# 增大读取块配合 engine.py 的 bytearray 行缓冲，避免小块反复拷贝。
+RECV_SIZE = 65536
 
 # accept 超时（秒），用于定期检查 running 标志
 ACCEPT_TIMEOUT = 0.5
@@ -168,6 +170,14 @@ SYSTEM_PROMPT = (
     "PDF/PPTX 可用 start_page/end_page 分页读取，XLSX/XLS 可用 sheet_name 指定工作表，"
     "DOCX/TXT/CSV 可用 start_char 续读后续内容；"
     "提取不到文字（扫描件）时请用户直接粘贴内容。"
+    "用户一次上传多个文件时，先调用 list_conversation_files 确认全部附件，"
+    "再对相关文件逐个调用 read_conversation_file 读取并综合理解，"
+    "不要遗漏，也不要编造未读取的内容；"
+    "当最近刚上传过文件且用户指令含糊（如“理解一下”“解释一下”“看看这个”"
+    "“这些文件”）时，应优先按这些新上传的文件处理：先确认附件，"
+    "再逐个调用 read_conversation_file 读取并综合理解，"
+    "不能直接当作对历史对话的追问回答；"
+    "用户一次发送多张图片时会在同一条消息中一并提供，请综合理解全部图片。"
     "13、钉钉审批监控与实时提醒：用户要开启监控、停止监控或查询已保存的审批事件时，"
     "分别调用 dingtalk_start_approval_monitor、dingtalk_stop_approval_monitor、"
     "dingtalk_list_approval_events。监控开启且 App 已连接当前账号时，引擎收到新的"
@@ -211,8 +221,9 @@ RAG_TOP_K = 6
 # 是否启用工具调用（关闭后模型不会看到任何工具）
 TOOL_CALLING_ENABLED = True
 
-# 单轮对话内允许的最大工具调用轮数，防止模型反复调用死循环
-MAX_TOOL_ROUNDS = 10
+# 单轮对话内允许的最大工具调用轮数，防止模型反复调用死循环。
+# 多文件场景下模型可能需要逐文件读取，默认放宽到 20。
+MAX_TOOL_ROUNDS = 20
 
 # 客户端工具（由 Harness App 在用户本机执行）
 CLIENT_TOOL_ENABLED = os.getenv(
@@ -365,7 +376,7 @@ EMAIL_CODE_PEPPER = os.getenv(
 # ============================================================
 
 # 单条消息允许的最大图片数量
-MULTIMODAL_MAX_IMAGES = _env_int("MULTIMODAL_MAX_IMAGES", 4)
+MULTIMODAL_MAX_IMAGES = _env_int("MULTIMODAL_MAX_IMAGES", 50)
 
 # 单张图片解码后的最大字节数（默认 5MB）
 MULTIMODAL_MAX_IMAGE_BYTES = _env_int(
@@ -373,10 +384,18 @@ MULTIMODAL_MAX_IMAGE_BYTES = _env_int(
     5 * 1024 * 1024,
 )
 
-# 单条消息所有图片解码后的总字节上限（默认 12MB）
+# 单条消息所有图片解码后的总字节上限（默认 100MB）
 MULTIMODAL_MAX_TOTAL_BYTES = _env_int(
     "MULTIMODAL_MAX_TOTAL_BYTES",
-    12 * 1024 * 1024,
+    100 * 1024 * 1024,
+)
+
+# 单次模型请求最多携带的图片原始字节数（默认 30MB）。
+# DeepSeek 单次请求体上限为 48MiB，base64 编码后约膨胀 1/3；
+# 超过该值时引擎会把图片拆成多批分别请求模型，再汇总成一次回答。
+MULTIMODAL_BATCH_MAX_BYTES = max(
+    1,
+    _env_int("MULTIMODAL_BATCH_MAX_BYTES", 30 * 1024 * 1024),
 )
 
 # 是否把图片真正送入模型；False 时保留「只回执」联调行为

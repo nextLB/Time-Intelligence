@@ -1,5 +1,6 @@
 #include "backend_approval_notification.h"
 
+#include "client_config.h"
 #include "ui_theme.h"
 
 #include <QFrame>
@@ -19,10 +20,14 @@
 
 namespace {
 
-constexpr int kBubbleWidth = 380;
-constexpr int kBubbleTimeoutMs = 10000;
-constexpr int kBubbleMargin = 16;
-constexpr int kBubbleGap = 10;
+constexpr int kBubbleWidth =
+    ClientConfig::kApprovalBubbleWidth;
+constexpr int kBubbleTimeoutMs =
+    ClientConfig::kApprovalBubbleTimeoutMs;
+constexpr int kBubbleMargin =
+    ClientConfig::kApprovalBubbleMargin;
+constexpr int kBubbleGap =
+    ClientConfig::kApprovalBubbleGap;
 
 
 } // namespace

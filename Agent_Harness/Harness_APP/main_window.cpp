@@ -32,6 +32,7 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScreen>
+#include <QScrollArea>
 #include <QSizePolicy>
 #include <QStackedWidget>
 #include <QTabWidget>
@@ -742,7 +743,9 @@ MainWindow::MainWindow(QWidget *parent)
 
     composerLayout->addWidget(engineStatusLabel);
 
-    auto *attachmentBar = new QWidget(composerPanel);
+    // 图片附件栏：内层 QHBoxLayout 横向排列缩略图，
+    // 外层 QScrollArea 支持最多 50 张图片时横向滚动。
+    auto *attachmentBar = new QWidget;
 
     attachmentBar->setObjectName("attachmentBar");
     attachmentBar->setAttribute(Qt::WA_StyledBackground, true);
@@ -753,10 +756,27 @@ MainWindow::MainWindow(QWidget *parent)
     attachmentLayout->setContentsMargins(0, 0, 0, 0);
     attachmentLayout->setSpacing(8);
 
-    composerLayout->addWidget(attachmentBar);
+    auto *attachmentScroll = new QScrollArea(composerPanel);
 
-    // 文件附件栏（文档附件）
-    auto *fileAttachmentBar = new QWidget(composerPanel);
+    attachmentScroll->setObjectName("attachmentScroll");
+    attachmentScroll->setFrameShape(QFrame::NoFrame);
+    attachmentScroll->setWidgetResizable(true);
+    attachmentScroll->setHorizontalScrollBarPolicy(
+        Qt::ScrollBarAsNeeded
+    );
+    attachmentScroll->setVerticalScrollBarPolicy(
+        Qt::ScrollBarAlwaysOff
+    );
+    attachmentScroll->setFixedHeight(112);
+    attachmentScroll->viewport()->setAutoFillBackground(false);
+    attachmentScroll->setWidget(attachmentBar);
+    attachmentScroll->hide();
+
+    composerLayout->addWidget(attachmentScroll);
+
+    // 文件附件栏（文档附件）：同样放在滚动容器内，
+    // 支持最多 10 个文件横向滚动。
+    auto *fileAttachmentBar = new QWidget;
 
     fileAttachmentBar->setObjectName("fileAttachmentBar");
     fileAttachmentBar->setAttribute(Qt::WA_StyledBackground, true);
@@ -767,7 +787,23 @@ MainWindow::MainWindow(QWidget *parent)
     fileAttachmentLayout->setContentsMargins(0, 0, 0, 0);
     fileAttachmentLayout->setSpacing(8);
 
-    composerLayout->addWidget(fileAttachmentBar);
+    auto *fileAttachmentScroll = new QScrollArea(composerPanel);
+
+    fileAttachmentScroll->setObjectName("fileAttachmentScroll");
+    fileAttachmentScroll->setFrameShape(QFrame::NoFrame);
+    fileAttachmentScroll->setWidgetResizable(true);
+    fileAttachmentScroll->setHorizontalScrollBarPolicy(
+        Qt::ScrollBarAsNeeded
+    );
+    fileAttachmentScroll->setVerticalScrollBarPolicy(
+        Qt::ScrollBarAlwaysOff
+    );
+    fileAttachmentScroll->setFixedHeight(64);
+    fileAttachmentScroll->viewport()->setAutoFillBackground(false);
+    fileAttachmentScroll->setWidget(fileAttachmentBar);
+    fileAttachmentScroll->hide();
+
+    composerLayout->addWidget(fileAttachmentScroll);
 
     // 文件上传进度行
     auto *uploadProgressRow = new QWidget(composerPanel);
@@ -1158,8 +1194,10 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_ui.attachButton = attachButton;
     m_ui.attachmentBar = attachmentBar;
+    m_ui.attachmentScroll = attachmentScroll;
 
     m_ui.fileAttachmentBar = fileAttachmentBar;
+    m_ui.fileAttachmentScroll = fileAttachmentScroll;
     m_ui.uploadProgressRow = uploadProgressRow;
     m_ui.uploadFileNameLabel = uploadFileNameLabel;
     m_ui.uploadProgressBar = uploadProgressBar;

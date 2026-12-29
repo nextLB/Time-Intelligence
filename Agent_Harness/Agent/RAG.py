@@ -4,8 +4,10 @@ import logging
 import os
 import threading
 
-# 相关模型下载完毕后可开启下面的，若没下载则注释掉
-# 强制 HuggingFace 生态完全离线，只读本地缓存，杜绝一切联网尝试
+import config as cfg
+from milvus_service import service
+
+# 必须在导入 LangChain 模型组件前设置离线模式，避免组件读取默认联网配置。
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
@@ -149,5 +151,43 @@ class ChromaRAG:
 
         logger.info(f"RAG 命中 {len(parts)} 条参考资料")
 
+        return "\n\n".join(parts)
+
+
+class MilvusRAG:
+    """直接使用 Agent 内嵌知识库的活动版本、混合检索和精排结果。"""
+
+    def __init__(self, enabled=True, top_k=6):
+        """只保存参数，不加载本地模型。"""
+        self.enabled = enabled
+        self.top_k = top_k
+
+    def rag_search(self, query, k=None):
+        """与管理页沿用相同的查询长度和返回条数限制。"""
+        if not self.enabled or not isinstance(query, str) or not query.strip():
+            return []
+        mode = cfg.RAG_MILVUS_SEARCH_MODE
+        top_k = max(1, min(10, int(self.top_k if k is None else k)))
+        with service.get_search_engine(mode) as engine:
+            result = engine.search(query.strip()[:2048], top_k, None, cfg.RAG_MILVUS_USE_CACHE)
+        hits = result["hits"]
+        logger.info("Milvus 内嵌检索 mode=%s 命中=%d 耗时=%sms",
+                    mode, len(hits), result.get("timings_ms", {}).get("total"))
+        return hits
+
+    def _build_rag_context(self, query):
+        """只注入正文及引用，优先采用文档印刷页码，避免暴露本地路径。"""
+        parts = []
+        for hit in self.rag_search(query):
+            text = hit["text"].strip()
+            if not text:
+                continue
+            ref = hit.get("citation") or {}
+            title = ref.get("title") or hit.get("title") or hit.get("doc_id", "")
+            page = ref.get("page_label") or ref.get("location") or "未知"
+            parts.append(
+                f"[{len(parts)+1}] {title} | 章节：{ref.get('section') or '未标注'}"
+                f" | 页码：{page} | chunk_id={hit['chunk_id']}\n{text}"
+            )
         return "\n\n".join(parts)
 

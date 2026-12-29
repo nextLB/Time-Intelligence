@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml
 
+from ..kb_paths import DOCUMENTS, KNOWLEDGE, MODELS, PREFIX
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -13,7 +15,6 @@ ROOT = Path(__file__).resolve().parent.parent
 def load_config(path: str | None = None) -> dict:
     p = Path(path) if path else ROOT / "config.yaml"
     cfg = yaml.safe_load(p.read_text(encoding="utf-8"))
-    from kb_paths import DOCUMENTS, MODELS, PREFIX, KNOWLEDGE
     cfg["milvus"]["collection"] = PREFIX
     cfg["paths"]["source_root"] = DOCUMENTS
     cfg["paths"]["model_dir"] = MODELS / "embed"

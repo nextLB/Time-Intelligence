@@ -1,7 +1,12 @@
 """只读解析文档，不启动 Office、不执行宏，也不访问文档中的外部链接。"""
+import re
+import struct
+import zipfile
+from datetime import date, datetime
 from pathlib import Path
-import re,sys,zipfile
-from datetime import date,datetime
+
+from defusedxml.ElementTree import iterparse
+
 from .text import read_text_auto
 
 
@@ -17,7 +22,6 @@ def result(pages):
 
 # 解压前检查 Office 文档的压缩包结构和大小。
 def check_package(path):
-    from defusedxml.ElementTree import fromstring
     with zipfile.ZipFile(path) as z:
         parts=z.infolist()
         if len(parts)>15000 or sum(a.file_size for a in parts)>300*1024**2:
@@ -26,7 +30,6 @@ def check_package(path):
             if a.filename.lower().endswith('vbaproject.bin'):raise ValueError('不接受带有 VBA 宏的文件')
             if a.filename.endswith(('.xml','.rels')):
                 with z.open(a) as f:
-                    from defusedxml.ElementTree import iterparse
                     for _,e in iterparse(f,forbid_dtd=True):e.clear()
 
 def text(v,fmt=''):
@@ -59,6 +62,7 @@ def excel(path):
         sec='工作表 · '+name
         pages.append(page(idx,list(table_lines(rows,sec,lambda n:f'{name} · 第{n}行'))))
     if Path(path).suffix.lower()=='.xls':
+        # 仅旧版 XLS 文件需要 xlrd，其他格式的解析进程无需加载。
         import xlrd
         book=xlrd.open_workbook(path,on_demand=True,formatting_info=True)
         try:
@@ -80,6 +84,7 @@ def excel(path):
                 add(i,sh.name,legacy())
         finally:book.release_resources()
     else:
+        # 仅解析 XLSX 时加载 openpyxl，避免每个文件解析进程都加载它。
         import openpyxl
         check_package(path)
         opt={'keep_links':False}
@@ -113,6 +118,7 @@ def excel(path):
 # 按幻灯片提取文本框、组合形状和表格，保留原始页序以便引用。
 def pptx_file(path):
     check_package(path)
+    # 通过压缩包校验后再加载 PPTX 解析器，其他文件不需要它。
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE_TYPE
     def shapes(items):
@@ -134,6 +140,7 @@ def pptx_file(path):
 
 # 解析标题层级、正文、代码和表格，使用块起始行定位引用。
 def markdown(path):
+    # 只有 Markdown 文档需要该解析器，避免其他格式依赖它。
     from markdown_it import MarkdownIt
     raw=read_text_auto(path)
     if chr(0) in raw:raise ValueError('请使用 UTF-8 或 GB18030 文本')
@@ -176,7 +183,8 @@ def parts(doc):
 
 def binary_ppt(path):
     """解析旧版 PPT 时沿当前编辑记录链查找幻灯片，避免读入已废弃的历史记录。"""
-    import olefile,struct
+    # 仅旧版 PPT 使用 OLE 容器，按格式加载解析库。
+    import olefile
     with olefile.OleFileIO(path) as ole:
         if ole.exists('EncryptedSummary'):raise ValueError('请先解除演示文稿加密')
         user=ole.openstream('Current User').read()

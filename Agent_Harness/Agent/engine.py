@@ -52,7 +52,7 @@ from config import (
 from conversation_store import ConversationStore
 from email_sender import EmailSender
 from file_receive import FileReceiveError
-from rag_lazy import start_rag_prewarm
+from rag_lazy import start_rag_prewarm, stop_rag
 from user_session import UserSession
 
 
@@ -318,7 +318,10 @@ class AgentEngine:
 
         finally:
             self.stop()
-            self._close_all_sessions()
+            try:
+                self._close_all_sessions()
+            finally:
+                stop_rag()
             logger.info("Agent 引擎监听循环已退出")
 
     def _close_all_sessions(self) -> None:
@@ -544,6 +547,7 @@ class AgentEngine:
                     elif request_type.startswith("work_order_"):
                         try:
                             # 客户端工单请求由协议层解析，创建、权限检查和状态变更交给工单服务。
+                            # 在工单请求的异常处理范围内加载工单服务，避免其依赖异常影响其他请求。
                             from monitor_class.work_order.work_order_protocol import (
                                 handle_work_order_request,
                             )
@@ -567,6 +571,7 @@ class AgentEngine:
 
                     elif request_type.startswith("mailbox_"):
                         try:
+                            # 按请求加载信箱协议，加载失败时仍由本分支向客户端返回错误。
                             from monitor_class.mailbox.mailbox_protocol import (
                                 handle_mailbox_request,
                             )
@@ -590,6 +595,7 @@ class AgentEngine:
 
                     elif request_type.startswith("dingtalk_auth_"):
                         try:
+                            # 将钉钉认证模块的导入异常限制在认证请求内，普通登录不受影响。
                             from ding_talk_class.dingtalk_oauth import (
                                 handle_dingtalk_auth_request,
                             )
@@ -611,6 +617,7 @@ class AgentEngine:
                                 )
                             ):
                                 try:
+                                    # 审批监听依赖钉钉 Stream SDK，缺少该依赖时仍允许登录。
                                     from ding_talk_class.ding_talk_approval_monitor import (
                                         restore_approval_monitor,
                                     )
@@ -1362,6 +1369,7 @@ class AgentEngine:
         )
 
         try:
+            # 在恢复监听时加载钉钉 SDK，失败时保留已经建立的会话。
             from ding_talk_class.ding_talk_approval_monitor import restore_approval_monitor
             restore_approval_monitor(new_session)
         except Exception:

@@ -28,6 +28,7 @@ from config import (
     HISTORY_ENABLED,
     HISTORY_ROOT_DIR,
     MAX_TOOL_ROUNDS,
+    RAG_BACKEND,
     RAG_ENABLED,
     RAG_TOP_K,
     SYSTEM_PROMPT,
@@ -38,7 +39,7 @@ from config import (
 from account_store import make_history_key
 from conversation_store import ConversationStore
 from file_receive import FileReceiveManager, save_image_attachment
-from rag_lazy import LazyChromaRAG
+from rag_lazy import LazyChromaRAG, LazyMilvusRAG
 from tool_runtime import (
     current_session,
     current_tool_call_id,
@@ -116,6 +117,7 @@ class UserSession:
         # 钉钉身份只认通过“钉钉登录”验证后的绑定，不再使用手动值或默认值。
         self.dingtalk_user_id = ""
         try:
+            # 仅在需要钉钉身份时加载认证模块，避免将它变成 Agent 启动依赖。
             from ding_talk_class.dingtalk_oauth import get_bound_identity
 
             binding = get_bound_identity(self.account_id)
@@ -149,6 +151,7 @@ class UserSession:
 
         # RAG：创建独立封装对象（内部类级单例，进程内只加载一次）
         self.rag = LazyChromaRAG(enabled=RAG_ENABLED, top_k=RAG_TOP_K)
+        self.milvus_rag = LazyMilvusRAG(enabled=RAG_ENABLED, top_k=RAG_TOP_K)
 
         # 工具：进程级单例注册表 + 绑定到模型（只绑定一次）
         self.tools = get_default_registry()
@@ -274,9 +277,14 @@ class UserSession:
             "error": error,
         })
 
+    def _get_active_rag(self):
+        """保留两套懒加载实例，只调用配置选中的后端。"""
+        return self.milvus_rag if RAG_BACKEND == "milvus" else self.rag
+
     def _build_rag_context_with_activity(self, query: str) -> str:
         """执行 RAG 检索，并向客户端显示检索卡片和进度。"""
-        if not self.rag.enabled:
+        rag = self._get_active_rag()
+        if not rag.enabled:
             return ""
 
         call_id = str(uuid.uuid4())
@@ -300,7 +308,7 @@ class UserSession:
         context = ""
 
         try:
-            context = self.rag._build_rag_context(query)
+            context = rag._build_rag_context(query)
         except Exception as exc:
             ok = False
             error = str(exc)
@@ -341,6 +349,7 @@ class UserSession:
             return explicit
 
         try:
+            # 仅在需要钉钉身份时加载认证模块，避免将它变成 Agent 启动依赖。
             from ding_talk_class.dingtalk_oauth import get_bound_identity
 
             binding = get_bound_identity(self.account_id)
@@ -806,6 +815,7 @@ class UserSession:
         发送实时进度的工具可以通过 tool_runtime 取到它们。
         """
         if name.startswith("dingtalk_"):
+            # 仅在需要钉钉身份时加载认证模块，避免将它变成 Agent 启动依赖。
             from ding_talk_class.dingtalk_oauth import get_bound_identity
 
             binding = get_bound_identity(self.account_id)
@@ -1690,6 +1700,7 @@ class UserSession:
         self._cancel_pending_confirmations("会话关闭")
         self.receive_manager.abort("会话关闭")
         try:
+            # 在清理阶段单独处理通知模块的加载异常，确保会话仍能关闭。
             from ding_talk_class.ding_talk_approval_notifier import (
                 unregister_session,
             )

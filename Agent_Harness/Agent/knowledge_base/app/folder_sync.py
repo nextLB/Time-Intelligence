@@ -1,4 +1,5 @@
 """文件夹同步使用持久化队列，写任务串行执行，每轮最多发布一个版本。"""
+import errno
 import hashlib
 import json
 import logging
@@ -10,12 +11,14 @@ import time
 import uuid
 from collections import Counter
 from contextlib import closing
+from itertools import islice
 from pathlib import Path
 
-import manager as m
-from ingest.scan import KIND_BY_EXT, sha256_file
+from . import manager as m
+from .admin import part, valid
+from .ingest.scan import KIND_BY_EXT, sha256_file
+from .kb_paths import SYNC as BASE, BASE as STORAGE, DOCUMENTS
 
-from kb_paths import SYNC as BASE, BASE as STORAGE, DOCUMENTS
 BASE.mkdir(exist_ok=True)
 POLL = 5
 BATCH = 50
@@ -30,7 +33,6 @@ def transient(exc):
     if isinstance(exc, (TimeoutError, ConnectionError, FileNotFoundError, PermissionError)):
         return True
     if isinstance(exc, OSError):
-        import errno
         return exc.errno in (errno.EAGAIN, errno.EBUSY, errno.EIO, errno.ETIMEDOUT) or getattr(exc,'winerror',0) in (32,33)
     if isinstance(exc, sqlite3.OperationalError):
         return any(t in str(exc).lower() for t in ('locked','busy','disk i/o'))
@@ -110,7 +112,6 @@ def active(sid):
 
 # 检查名称和父子目录冲突。新来源默认关闭自动同步，等用户确认后再启用。
 def source(data):
-    from admin import part
     name=part(data['name'].strip())
     if len(name)>40:
         raise ValueError('名称最多 40 字')
@@ -345,7 +346,6 @@ def publish(state,key,accepted):
 
 # 对照在线文档判断新增、更新、重复和移动。预览不发布，正式同步隔离单个文件的错误。
 def run(state,job):
-    from admin import valid,part
     key,sid,mode=job['id'],job['source'],job['mode']
     s=one('sources',sid)
     root=root_path(s['path'])
@@ -367,7 +367,6 @@ def run(state,job):
         execute('UPDATE jobs SET report=?,percent=?,message=? WHERE id=?',
             json.dumps(report,ensure_ascii=False),int(index*79/max(1,len(files))),
             f'已检查 {index} / {len(files)}，待发布 {len(accepted)}',key)
-    from itertools import islice
     # 按批读取清单并定期保存报告。文件逐个解析，避免同时把整批原文放进内存。
     def batches():
         pending=iter(files.items())

@@ -1,8 +1,14 @@
 from __future__ import annotations
 
-import re
+import os
 
-from ..config import load_config
+import numpy as np
+
+try:
+    import pymupdf as fitz
+except ImportError:
+    # 兼容仅提供 fitz 模块名的旧版 PyMuPDF。
+    import fitz
 
 
 def rows_to_markdown(rows: list[list[str]]) -> str:
@@ -40,7 +46,7 @@ _ocr_engine = None
 def _get_ocr():
     global _ocr_engine
     if _ocr_engine is None:
-        import os
+        # 仅扫描页需要 OCR，普通文本页不加载 RapidOCR 和推理后端。
         from rapidocr import RapidOCR
         threads = int(os.environ.get("DS3_OCR_THREADS", "2"))
         # 多进程并行抽取时限制每个 OCR 会话的线程，避免线程池互相抢占
@@ -53,11 +59,6 @@ def _get_ocr():
 
 
 def _ocr_page(page, dpi: int, max_side: int = 1600) -> str:
-    import numpy as np
-    try:
-        import pymupdf as fitz
-    except ImportError:
-        import fitz
     r = page.rect
     zoom = min(dpi / 72.0, max_side / max(1.0, r.width, r.height))
     pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
@@ -88,11 +89,6 @@ def _stream_bytes(doc, page) -> int:
 
 # 按页提取文本和表格，文字不足时尝试识别页面图像。
 def extract_pdf(path: str, cfg: dict) -> dict:
-    try:
-        import pymupdf as fitz
-    except ImportError:  # 兼容旧版 PyMuPDF 的导入名称
-        import fitz
-
     ecfg = cfg["extract"]
     ocr_min = int(ecfg["ocr_min_chars"])
     dpi = int(ecfg["ocr_dpi"])

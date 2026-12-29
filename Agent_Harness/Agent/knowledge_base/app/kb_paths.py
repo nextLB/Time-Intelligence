@@ -3,7 +3,8 @@ import sys
 from pathlib import Path
 
 AGENT = Path(__file__).resolve().parents[2]
-sys.path.append(str(AGENT))
+if str(AGENT) not in sys.path:
+    sys.path.append(str(AGENT))
 from config import DATASETS_ROOT, USE_SMALLEST_DATASETS
 
 BASE = DATASETS_ROOT / "RAG"

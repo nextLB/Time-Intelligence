@@ -1,17 +1,32 @@
 """管理文档版本、增量向量编码和 Milvus 双集合轮换发布。"""
-from pathlib import Path
-import copy,hashlib,json,os,re,shutil,sqlite3,threading,time,uuid,zipfile
-import numpy as np
-from ingest.config import ROOT,load_config
-from ingest.index import ensure_collection,_milvus_row,Encoder
-from ingest.scan import scan,sha256_file
-from ingest.extract import run_extract
-from ingest.clean import run_clean
-from ingest.chunk import run_chunk
-from service.engine import Engine
-from business import Business
+import collections
+import copy
+import gc
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import threading
+import time
+import traceback
+import uuid
+import zipfile
 
-from kb_paths import VERS, BACK, JOBS, HEAD, MODELS, RUN, PREFIX
+import numpy as np
+from pymilvus import MilvusClient
+
+from .business import Business
+from .ingest.chunk import run_chunk
+from .ingest.clean import run_clean
+from .ingest.config import ROOT, load_config
+from .ingest.extract import run_extract
+from .ingest.index import Encoder, _milvus_row, ensure_collection
+from .ingest.scan import scan, sha256_file
+from .kb_paths import BACK, HEAD, JOBS, MODELS, PREFIX, RUN, VERS
+from .service.engine import Engine
+
 for d in (VERS, BACK, JOBS, RUN):
     d.mkdir(parents=True, exist_ok=True)
 gate=threading.Lock()
@@ -61,7 +76,6 @@ def remote(db,coll):
     return rows
 # 以本地分块和向量为准，补写变化的记录、移除过期记录，再回读核对。
 def sync(cfg,folder,progress):
-    from pymilvus import MilvusClient
     m=cfg['milvus']
     coll=m['collection']
     if HEAD.exists() and coll.endswith('_'+read(HEAD)['slot']) and folder.name!=read(HEAD)['version']:raise RuntimeError('禁止覆盖在线集合')
@@ -103,7 +117,6 @@ def check(folder):
         if not p.resolve().is_relative_to((folder/'Documents').resolve()) or sha256_file(p)!=d['sha256']:raise ValueError('原件校验失败 '+d['rel_path'])
 # 根据最终分块重建索引台账，并将原件路径改为当前版本的实际位置。
 def ledger(folder):
-    import collections
     groups=collections.defaultdict(list)
     for c in chunks(folder):groups[c['doc_id']].append(c)
     con=sqlite3.connect(folder/'data/state.sqlite3')
@@ -218,7 +231,6 @@ def build(old,dest,cfg,changes,progress):
 
 # 以送入编码器的完整文本为键复用旧向量，按新分块顺序写回，保持行号对应。
 def encode_increment(old,dest,cfg,progress):
-    import gc
     prev=chunks(old) if old else []
     vec=np.load(old/'data/vectors.npy',allow_pickle=False) if old else []
     index={x['document']:v for x,v in zip(prev,vec,strict=True)}
@@ -261,7 +273,6 @@ def dispatch(state,action,changes=(),backup='',version=''):
             job['status']='done'
             update(100,'备份已校验' if action=='backup' else '已发布并刷新检索')
         except (Exception,SystemExit) as exc:
-            import traceback
             traceback.print_exc()
             job['status']='failed'
             update(job['percent'],str(exc)[:260] or '任务失败')

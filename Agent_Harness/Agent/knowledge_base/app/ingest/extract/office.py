@@ -7,6 +7,7 @@ from .common import rows_to_markdown
 
 # 提取 Word 段落和表格，转换为统一的文档块结构。
 def extract_docx(path: str) -> dict:
+    # 仅处理 DOCX 时加载 python-docx，其他格式的工作进程无需初始化它。
     from docx import Document
     from docx.table import Table
     from docx.text.paragraph import Paragraph

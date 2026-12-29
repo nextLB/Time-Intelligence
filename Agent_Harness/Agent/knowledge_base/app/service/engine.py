@@ -4,13 +4,15 @@ import heapq
 import json
 import math
 import re
+import sqlite3
 import threading
 import time
 from collections import Counter, OrderedDict, defaultdict
 from pathlib import Path
 
-from ingest.config import load_config
-import sqlite3
+from pymilvus import MilvusClient
+
+from ..ingest.config import load_config
 
 FIELDS = ["chunk_id", "source", "document", "page", "page_label",
           "doc_id", "title", "category", "kind", "chunk_idx", "section"]
@@ -154,11 +156,12 @@ class BM25Index:
 
 class Models:
     def __init__(self, cfg: dict, svc: dict):
+        # 仅在首次创建模型时加载 PyTorch 和 Transformers，查询配置和复用旧模型时无需加载。
         import torch
         from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
         self.torch = torch
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = "cuda" if not cfg.get("cpu_only") and torch.cuda.is_available() else "cpu"
         enc_path = str(cfg["paths"]["model_dir"])
         self.et = AutoTokenizer.from_pretrained(enc_path, local_files_only=True)
         self.encoder = AutoModel.from_pretrained(enc_path, local_files_only=True).eval().to(self.device)
@@ -199,7 +202,6 @@ class Engine:
     def __init__(self, cfg: dict | None = None, shared=None):
         self.cfg = cfg or load_config()
         self.svc = self.cfg.get("service", {})
-        from pymilvus import MilvusClient
 
         self.db = MilvusClient(uri=self.cfg["milvus"]["uri"],
                                timeout=self.cfg["milvus"].get("timeout", 12))
@@ -391,7 +393,8 @@ class Engine:
                     protected.update(sorted(explicit,key=rrf.get,reverse=True)[:min(2,pool-len(protected))])
                 boosts = {}
                 if priority:
-                    from business import prefer
+                    # business 也从本模块导入过滤函数，等引擎初始化完成后再取业务排序规则。
+                    from ..business import prefer
                     if priority[0]=='maintenance' and f and f.get('doc_id'):
                         for part,ids in self.component_index.items():
                             if part in ''.join(priority[1].lower().split()):

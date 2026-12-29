@@ -21,9 +21,9 @@ import os
 import threading
 import time
 
-from config import RAG_ENABLED, RAG_TOP_K
-from RAG import ChromaRAG
-
+from config import RAG_BACKEND, RAG_ENABLED, RAG_TOP_K
+from milvus_service import service
+from RAG import ChromaRAG, MilvusRAG
 
 logger = logging.getLogger("agent_engine")
 
@@ -140,6 +140,29 @@ class LazyChromaRAG(ChromaRAG):
         return super()._build_rag_context(query)
 
 
+class LazyMilvusRAG(MilvusRAG):
+    """内嵌知识库只在首次预热或检索时加载，所有会话共用。"""
+
+    def rag_search(self, query, k=None):
+        """未就绪时让会话层报告失败，后续请求可自动重试。"""
+        if not self.enabled or not isinstance(query, str) or not query.strip():
+            return []
+        if not service.ensure_ready():
+            raise RuntimeError("知识库尚未就绪，本轮跳过检索")
+        return super().rag_search(query, k)
+
+
+def start_milvus_prewarm():
+    """在后台加载 Milvus 索引、模型和可选管理页面。"""
+    service.start()
+
+
+def stop_rag() -> None:
+    """引擎退出时等待内嵌知识库安全释放文件、线程及数据库连接。"""
+    if RAG_BACKEND == "milvus":
+        service.stop_service()
+
+
 def prewarm_rag(
     enabled: bool | None = None,
     top_k: int | None = None,
@@ -152,6 +175,8 @@ def prewarm_rag(
         top_k = RAG_TOP_K
 
     try:
+        if RAG_BACKEND == "milvus":
+            return bool(enabled and service.ensure_ready())
         rag = LazyChromaRAG(enabled=enabled, top_k=top_k)
         return rag.ensure_ready()
     except Exception:
@@ -162,6 +187,10 @@ def prewarm_rag(
 def start_rag_prewarm() -> None:
     """引擎启动时调用：后台线程预热 RAG，不阻塞连接。"""
     if not RAG_ENABLED or not RAG_PREWARM_ENABLED:
+        return
+
+    if RAG_BACKEND == "milvus":
+        start_milvus_prewarm()
         return
 
     def run() -> None:

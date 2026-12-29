@@ -36,6 +36,7 @@ def _overlap_ratio(a, b) -> float:
 _ocr_engine = None
 
 
+# 按需初始化文字识别引擎，普通文本页无需承担初始化成本。
 def _get_ocr():
     global _ocr_engine
     if _ocr_engine is None:
@@ -85,10 +86,11 @@ def _stream_bytes(doc, page) -> int:
         return 0
 
 
+# 按页提取文本和表格，文字不足时尝试识别页面图像。
 def extract_pdf(path: str, cfg: dict) -> dict:
     try:
         import pymupdf as fitz
-    except ImportError:  # older PyMuPDF
+    except ImportError:  # 兼容旧版 PyMuPDF 的导入名称
         import fitz
 
     ecfg = cfg["extract"]
@@ -113,7 +115,7 @@ def extract_pdf(path: str, cfg: dict) -> dict:
                 try:
                     found = page.find_tables()
                     tables = list(getattr(found, "tables", found) or [])
-                except Exception as exc:  # table detection must never break extraction
+                except Exception as exc:  # 表格检测出错时仍保留页面正文
                     tables = []
                     if len(warnings) < 20:
                         warnings.append(f"page {i + 1} find_tables: {type(exc).__name__}")

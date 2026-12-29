@@ -46,6 +46,7 @@ def now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+# 打开当前版本的 SQLite 台账，首次使用时创建文档、拒收和索引记录表。
 def connect(cfg: dict | None = None) -> sqlite3.Connection:
     d = data_dir(cfg)
     conn = sqlite3.connect(str(d / "state.sqlite3"))
@@ -63,6 +64,7 @@ def set_asset(conn: sqlite3.Connection, doc_id: str, **fields) -> None:
     conn.execute(sql, [fields[k] for k in keys] + [doc_id])
 
 
+# 保存失败阶段和原因，便于追溯文档在哪一步被拒收。
 def add_reject(conn: sqlite3.Connection, doc_id: str, stage: str, reason: str, detail: str = "") -> None:
     conn.execute(
         "INSERT INTO rejects(doc_id, stage, reason, detail, ts) VALUES (?,?,?,?,?)",
@@ -84,6 +86,7 @@ def metrics_of(row) -> dict:
         return {}
 
 
+# 只更新本阶段负责的统计字段，保留上游解析和清洗指标。
 def merge_metrics(conn: sqlite3.Connection, doc_id: str, **kv) -> dict:
     row = conn.execute("SELECT metrics FROM assets WHERE doc_id=?", (doc_id,)).fetchone()
     m = metrics_of(row) if row else {}
@@ -93,6 +96,7 @@ def merge_metrics(conn: sqlite3.Connection, doc_id: str, **kv) -> dict:
     return m
 
 
+# 集中定义版本内的数据文件路径，避免各阶段使用不同的清单。
 def data_paths(cfg: dict | None = None) -> dict[str, Path]:
     d = data_dir(cfg)
     return {

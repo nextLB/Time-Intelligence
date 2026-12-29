@@ -1,11 +1,13 @@
 param([switch]$Cpu, [switch]$SkipDocker)
 $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
+# 暂存当前显卡设置，服务退出时恢复，避免影响同一终端中的其他程序。
 $old=$env:CUDA_VISIBLE_DEVICES
 try {
     if (!(Test-Path .\.venv\Scripts\python.exe) -or !(Test-Path runtime/models/rerank/model.safetensors)) { throw "Run setup.ps1 first." }
     if (Get-NetTCPConnection -LocalPort 18104 -State Listen -ErrorAction SilentlyContinue) { throw "Port 18104 already in use." }
     if ($Cpu) { $env:CUDA_VISIBLE_DEVICES="-1" }
+    # 使用外部 Milvus 时跳过 Windows 端的容器管理，启动后由服务检查连接。
     if ($SkipDocker -or !(Get-Command docker -ErrorAction SilentlyContinue)) {
         Write-Host "External Milvus mode. Run docker compose up -d --wait in WSL from knowledge_demo (port 29531)."
     } else {

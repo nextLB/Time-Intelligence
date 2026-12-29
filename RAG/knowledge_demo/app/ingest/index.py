@@ -29,6 +29,7 @@ class Encoder:
         self.batch = int(cfg.get("embed", {}).get("batch_size", 32))
         self.max_len = int(cfg.get("embed", {}).get("max_length", 256))
 
+    # 分批编码入库文本，每条向量的位置应与输入文本顺序一致。
     def encode(self, texts: list[str]) -> list[list[float]]:
         torch = self.torch
         vecs: list[list[float]] = []
@@ -46,6 +47,7 @@ class Encoder:
         return vecs
 
 
+# 将向量和分块正文、来源及页码组合为一条可检索记录。
 def _milvus_row(c: dict, vec: list[float]) -> dict:
     return {
         "chunk_id": c["chunk_id"],
@@ -63,6 +65,7 @@ def _milvus_row(c: dict, vec: list[float]) -> dict:
     }
 
 
+# 已存在的集合直接加载。首次创建时设置向量维度、相似度度量和标量索引。
 def ensure_collection(client, name: str, drop: bool = False) -> None:
     from pymilvus import DataType
 

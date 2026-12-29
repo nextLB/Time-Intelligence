@@ -1,4 +1,4 @@
-"""Conservative continuation detection for known column schemas."""
+"""只为列结构已知且布局匹配的跨页续表补齐表头。"""
 import re
 
 def repair(pages):

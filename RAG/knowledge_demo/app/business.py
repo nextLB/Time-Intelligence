@@ -1,4 +1,4 @@
-"""Business retrieval over the unchanged V5 index. No answer key dependencies."""
+"""在原有 V5 索引上应用业务检索规则，不读取评测题的参考答案。"""
 import re,time,copy
 from service.engine import BadRequest,normalize_filters,make_pred
 MODEL=re.compile(r'(?<![a-z0-9])(?:flycart\s*[- ]?\d+|fc\s*[- ]?\d+|t\s*[- ]?\d{2,})[a-z]?(?![a-z0-9])',re.I)
@@ -7,9 +7,12 @@ SERVICE=r'检修|更换周期|保养|定期检查|多久检查'
 SPEC=r'总质量|总重|重量|多重|起飞重|最大|轴距|空机|尺寸|长宽高|全展开|折叠|工作温度|防尘|防护等级|载重|悬停|飞行时间|续航|多大'
 RISK=r'约束|人群|人堆|赶集|安全|能不能|允许|能否|飞过|审批|上空|载人|批准|间距|多远|雷电|低温|卡顿|卸货|儿童|碰撞|撞到|鼓包|摔|破损|变形|关电|改装|遮住|接触|手碰|拆|开伞|升级|大雨|喝|落地|返航|报警|自动降落|卫星信号|禁止|伞仓|载货|出勤|头顶|干扰'
 PRIVATE=r'库房|库里|仓储余量|订单|发货|快递|机身编号|出厂编号|出入库|采购单|售出|销量|实际作业|作业记录|台账|(?:本|上|下|这|近)(?:个)?(?:星期|周|月|季度|年).{0,36}(?:多少|累计|共计|谁|统计)|序列号|工单|签收|实际飞行小时|上次换|售后进度|现货|报价|库存|我们仓库|我司|我们一共|飞行日志|保险|购买日期|资产编号|剩余.{0,4}(保修|质保)|今天还在|已经循环|这块.{0,10}还在|今日|昨天|明天|实时'
+# 统一大小写、空格和连接符，将同一机型的全称与缩写映射为相同标识。
 def canon(s):return re.sub(r'[\s-]','',s.upper()).replace('FLYCART','FC')
+# 按问题中的出现顺序提取机型并去重，保留跨机型比较的顺序。
 def models(s):return list(dict.fromkeys(canon(m.group()) for m in MODEL.finditer(s)))
 def compact(s):return ''.join(s.lower().split()).replace('<br>','')
+# 区分保修、保养、参数和安全条款，一个问题可拆成多个检索目标。
 def roles(q):
  out=[]
  if re.search(WARRANTY,q):out.append('warranty')
@@ -18,8 +21,10 @@ def roles(q):
  if re.search(SPEC,q) and ('maintenance' not in out or '起飞重量' in q):out.append('spec')
  if re.search(RISK,q) and not out:out.append('safety')
  return out or ['general']
+# 根据目标选择优先查询的文档类型，降低相似标题造成的误召回。
 def source(role,title):
  return bool(re.search({'warranty':'产品介绍|保修政策','maintenance':'保养手册','spec':'技术参数','safety':'安全指南|安全操作指引','payload':'产品介绍'}.get(role,'(?!)'),title))
+# 结合保修条件、检修部位或参数名称为候选证据提供额外排序依据。
 def prefer(role,q,row):
  body=compact(row['document'].partition('\n')[2])
  if role=='warranty':return 1 if re.search('保修|保内|质保',body) and '循环' in body and '个月' in body else 0
@@ -34,6 +39,7 @@ def prefer(role,q,row):
     terms=['最大起飞重量','最大轴距','最大水平飞行速度','工作温度','整机防护等级','最大悬停时间','最大飞行时间','最大播撒起飞重量','最大喷洒起飞重量','外形尺寸','空机重量','整机重量','机载电池数量']
     return sum(t in q and t in body for t in terms)
  return 0
+# 基于当前引擎构建机型目录及保修页码映射，随知识库版本一起更新。
 class Business:
  def __init__(self,engine):
     self.e=engine
@@ -51,6 +57,7 @@ class Business:
     for row in engine.rows.values():
         for m in models(row['title']):
             self.catalog.setdefault(m,{})[row['doc_id']]=row
+ # 先判断是否需要追问或拒答，再分机型检索，交替选取各目标证据以覆盖比较项。
  def search(self,query,top_k=4,filters=None,use_cache=True):
     start=time.perf_counter()
     q=query.strip()

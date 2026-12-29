@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 
+# 把单元格整理为等宽列数的 Markdown 表格，便于切块时保留表头。
 def rows_to_markdown(rows: list[list[str]]) -> str:
     if not rows:
         return ""

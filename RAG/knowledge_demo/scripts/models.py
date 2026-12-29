@@ -1,7 +1,8 @@
-"""Fetch only weights, tokenizer and configuration, or copy from an offline cache."""
+"""仅下载权重、分词器和配置文件，也可从离线模型目录复制。"""
 import argparse
 import hashlib
 
+# 固定模型仓库版本和权重摘要，在线下载与离线复制使用同一校验标准。
 PINS = {
     "embed": ("7999e1d3359715c523056ef9478215996d62a620",
               "354763b9b1357bc9c44f62c6be2276321081ed2567773608c0d0785b61d5a026"),

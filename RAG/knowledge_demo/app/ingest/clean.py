@@ -16,6 +16,7 @@ _ZERO_WIDTH = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
 _FW = str.maketrans({chr(c): chr(c - 0xFEE0) for c in list(range(0xFF10, 0xFF1A)) + list(range(0xFF21, 0xFF3B)) + list(range(0xFF41, 0xFF5B))})
 
 
+# 为识别重复内容生成可比较的文本键，不直接替换展示原文。
 def norm_key(line: str) -> str:
     return re.sub(r"\s+", "", re.sub(r"\d+", "#", line))
 
@@ -130,6 +131,7 @@ def _clean_blocks(doc: dict, cfg: dict) -> tuple[list[dict], Counter, list[str]]
     return out_pages, removed, top_removed
 
 
+# 按页清洗正文并记录清理指标，保留后续切块和引用需要的结构。
 def clean_doc(doc: dict, cfg: dict) -> dict:
     ccfg = cfg["clean"]
     kind = doc["kind"]
@@ -191,6 +193,7 @@ def quality_gate(doc: dict, cfg: dict) -> tuple[str | None, str]:
     return None, ""
 
 
+# 清洗成功后才推进台账状态。未通过质量检查的文档记录拒收原因。
 def run_clean(cfg: dict | None = None, only: str | None = None, include_all: bool = False) -> dict:
     cfg = cfg or load_config()
     conn = connect(cfg)

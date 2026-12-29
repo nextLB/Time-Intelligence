@@ -11,6 +11,7 @@ from .state import clear_rejects, connect, data_paths, now
 KIND_BY_EXT = {".xlsx":"xlsx", ".xls":"xls", ".pptx":"pptx", ".ppt":"ppt", ".md":"md", ".markdown":"md", ".pdf": "pdf", ".docx": "docx", ".csv": "csv", ".txt": "txt"}
 
 
+# 分段读取大文件计算内容指纹，避免将整个文件载入内存。
 def sha256_file(p: Path, bufsize: int = 1 << 20) -> str:
     h = hashlib.sha256()
     with open(p, "rb") as f:
@@ -22,6 +23,7 @@ def sha256_file(p: Path, bufsize: int = 1 << 20) -> str:
     return h.hexdigest()
 
 
+# 相对路径决定文档编号，内容哈希用于识别更新和重复。缺失的旧记录标记为已移除。
 def scan(cfg: dict | None = None) -> dict:
     cfg = cfg or load_config()
     root: Path = cfg["paths"]["source_root"]

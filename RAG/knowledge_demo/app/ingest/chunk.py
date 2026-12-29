@@ -61,6 +61,7 @@ def _tail(cur: str, overlap: int) -> str:
     return tail
 
 
+# 合并相邻文本片段，分块边界保留部分重叠内容以减少上下文丢失。
 def chunk_text(text: str, size: int, overlap: int) -> list[str]:
     text = text.strip()
     if not text:
@@ -80,6 +81,7 @@ def chunk_text(text: str, size: int, overlap: int) -> list[str]:
     return [c for c in chunks if c.strip()]
 
 
+# 长表拆分时为后续分块保留表头，使单个命中也能解释列含义。
 def split_table(md: str, table_max: int) -> list[str]:
     if len(md) <= table_max:
         return [md]
@@ -138,6 +140,7 @@ def _numbered_ok(t: str) -> bool:
     return not any(ch in _SENT_PUNCT or ch == "." for ch in rest)
 
 
+# 结合版式和编号筛选标题，减少普通列表被误识别为章节的情况。
 def head_candidate(b: dict, body_size: float) -> bool:
     if b.get("type") == "heading":
         return True
@@ -240,6 +243,7 @@ def _postprocess(parts: list[dict], tmin: int, maxlen: int, cap: int | None = No
     return res, stats
 
 
+# 同时生成用于检索的短分块和用于回查的完整章节，保留原文位置。
 def build_parts(doc: dict, cfg: dict):
     ccfg = cfg["chunk"]
     size, overlap = int(ccfg["size"]), int(ccfg["overlap"])
@@ -375,7 +379,7 @@ def build_parts(doc: dict, cfg: dict):
 
 
 def _context_header(title: str, section: str) -> str:
-    """chunk 首行上下文头；章节路径若以文档标题开头，去掉重复的标题段。"""
+    """为分块生成首行上下文。章节路径已含文档标题时去掉重复部分。"""
     sec = (section or "").strip()
     if sec:
         if sec == title:
@@ -385,6 +389,7 @@ def _context_header(title: str, section: str) -> str:
     return f"《{title}》" + (f" · {sec}" if sec else "")
 
 
+# 增量模式只继承状态为已切块的文档，重新生成变更文档的分块和章节。
 def run_chunk(cfg: dict | None = None, only: str | None = None, incremental=False) -> dict:
     cfg = cfg or load_config()
     conn = connect(cfg)

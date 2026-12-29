@@ -38,6 +38,7 @@ def _sniff(abs_path: str, kind: str) -> str:
     return kind
 
 
+# 根据格式分派解析器，并为不同格式统一文档标题、分类及来源信息。
 def extract_asset(cfg: dict, row) -> dict:
     kind = row["kind"]
     abs_path = str(cfg["paths"]["source_root"] / row["rel_path"])
@@ -81,6 +82,7 @@ def _stats(result: dict) -> dict:
     }
 
 
+# 将单份文档的解析结果或异常打包返回，由调用方统一写入文件和台账。
 def _do_extract(cfg: dict, row: dict) -> dict:
     try:
         result = extract_asset(cfg, row)
@@ -99,6 +101,7 @@ def _worker(job: tuple[dict, dict]) -> dict:
     return _do_extract(cfg, row)
 
 
+# 只处理符合当前状态的文档，避免增量发布时重复解析未变的原件。
 def run_extract(cfg: dict | None = None, only: str | None = None, retry_failed: bool = True,
                 workers: int | None = None) -> dict:
     cfg = cfg or load_config()

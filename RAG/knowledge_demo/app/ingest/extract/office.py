@@ -5,6 +5,7 @@ import re
 from .common import rows_to_markdown
 
 
+# 提取 Word 段落和表格，转换为统一的文档块结构。
 def extract_docx(path: str) -> dict:
     from docx import Document
     from docx.table import Table

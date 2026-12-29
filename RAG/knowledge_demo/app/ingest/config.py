@@ -8,6 +8,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 
 
+# 缓存基础配置，版本管理器复制后再填入实际目录和集合名称。
 @lru_cache(maxsize=1)
 def load_config(path: str | None = None) -> dict:
     p = Path(path) if path else ROOT / "config.yaml"
@@ -18,6 +19,7 @@ def load_config(path: str | None = None) -> dict:
     return cfg
 
 
+# 确保解析、清洗和报告目录存在，供各入库阶段共享。
 def data_dir(cfg: dict | None = None) -> Path:
     cfg = cfg or load_config()
     d: Path = cfg["paths"]["data_dir"]

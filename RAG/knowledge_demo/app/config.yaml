@@ -1,26 +1,35 @@
+# 这里是基础路径，版本管理器会将实际目录绑定到当前知识库版本。
+# 仅限制文件夹同步的单文件大小。修改后重启生效，网页仍限制整个请求为 128 MiB。
+folder_sync:
+  max_file_mib: 512
 paths:
   source_root: Documents
   model_dir: models/embed
   data_dir: data
+# 集合名为公共前缀，发布时使用两个带不同后缀的集合轮换。
 milvus:
   uri: http://127.0.0.1:29531
   collection: ti_demo
   timeout: 12
+# 控制入库编码批量和分词长度上限。更换模型后需要重新生成向量。
 embed:
   batch_size: 32
   max_length: 512
+# 控制 PDF 文字识别的触发阈值、渲染分辨率和表格处理限制。
 extract:
   ocr_min_chars: 25
   ocr_dpi: 200
   ocr_max_side: 1600
   table_stream_max_kb: 800
   workers: 4
+# 正文质量和重复页眉页脚的判定阈值。
 clean:
   min_doc_chars: 40
   boilerplate_page_ratio: 0.4
   boilerplate_min_pages: 2
   boilerplate_repeat_count: 5
   garbled_ratio: 0.2
+# 控制文本长度、相邻分块重叠量，以及表格与清单的分组大小。
 chunk:
   size: 500
   overlap: 70
@@ -32,9 +41,11 @@ service:
   host: 127.0.0.1
   port: 18104
   reranker_dir: models/rerank
+  # 各路先召回候选，再融合名次，缩小到精排池规模。
   recall: 50
   pool: 20
   protect_section: true
+  # 优先保留每路靠前的候选，减少融合时漏掉精确匹配的风险。
   reserve: 4
   rrf_k: 60
   max_length: 512
@@ -43,5 +54,6 @@ service:
   cache_size: 128
   cache_seconds: 300
   queue_timeout: 5
+  # 回取完整原文的字符上限，与精排输入窗口分别设置。
   fetch_max_chars: 20000
   rerank_chars: 440

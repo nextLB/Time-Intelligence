@@ -20,14 +20,13 @@ flowchart LR
   T -.主动开启.-> L[模型生成]
 ~~~
 
-从项目根目录运行 start.ps1 启动 app/server.py 单实例。app/config.yaml 记录切块、召回和精排参数。运行数据通过 manager.py 在 runtime/ 生成。示例数据只在没有 runtime/active.json 时导入，之后请用管理后台更新。
+从项目根目录运行 start.ps1 启动 app/server.py 单实例。app/config.yaml 记录切块、召回和精排参数。运行数据通过 manager.py 在 runtime/ 生成。首次启动创建空库，后续启动按 runtime/active.json 加载当前版本。
 
 ## 设计取舍
 
 - 切块时保留标题、章节和表头，限制长表格占用的输入长度。跨页续表由规则判断，仍需检查表头错位、合并单元格、断行和扫描结果。Excel 引用工作表行，PPT 引用幻灯片，Markdown 引用块起始行。旧版 PPT 仅支持部分文本记录，图片、图表和备注覆盖有限。
-- 早期实验说明，增加候选或修改切块不保证首位命中改善。当前稠密和关键词检索各召回 50，融合后保留各路前 4 的候选保护，精排池目标为 20。模型分别执行 512 维编码和候选精排。
+- 稠密和关键词检索各召回 50，融合后保留各路前 4 的候选保护，精排池目标为 20。模型分别执行 512 维编码和候选精排。
 - 业务层使用型号、文档标题、保修与保养意图、条款词等规则。FC、FlyCart、T 系列识别和中文标题约定具有领域限制。跨型号查询按子问题分配证据，资料不足可拒答或追问。规则不能保证识别所有无答案问题。新领域请先试通用检索。
-- 示例评测检查证据和状态，不测试生成答案的事实正确性。旧库的历史评测基于不同资料，不与本 Demo 分数合并。
 
 ## 文档生命周期
 
@@ -38,7 +37,7 @@ flowchart LR
 
 ## API 与未来 Agent 接入
 
-服务仅供本机演示，没有配置多用户权限。设置服务令牌后，请求头使用 Authorization: Bearer 加令牌。示例客户端位于 examples/search.py。上级 Agent 未注册或调用该服务。
+服务仅供本机演示，没有配置多用户权限。设置服务令牌后，请求头使用 Authorization: Bearer 加令牌。上级 Agent 未注册或调用该服务。
 
 | 接口 | 用途 |
 |---|---|
@@ -49,7 +48,7 @@ flowchart LR
 | POST /v1/fetch | 按 chunk_ids 或文档和章节读取上下文 |
 
 ~~~json
-{"query":"FC901的最大轴距是多少？","top_k":4,"filters":{"kind":"xlsx"},"use_cache":false}
+{"query":"设备技术参数表中的最大轴距是多少？","top_k":4,"filters":{"kind":"xlsx"},"use_cache":false}
 ~~~
 
 未来 Agent 先检查服务就绪，再调用业务查询。遇到 clarify 追问，abstain 表示证据不足，不进入结论生成。retrieved 仅表示取得候选。检查 hits 中的 text 和 citation.source、page_label、location，必要时再 fetch。请求失败应区分服务不可用与没有证据。管理接口不应作为 Agent 的默认工具。

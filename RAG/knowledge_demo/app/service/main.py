@@ -18,23 +18,29 @@ log = logging.getLogger("ds3.rag")
 state: dict = {}
 
 
+# 先恢复知识库再启动目录同步，退出时等待工作线程停止后释放共享状态。
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     t = time.perf_counter()
     from manager import boot
     boot(state)
+    import folder_sync
+    sync_thread=folder_sync.start(state)
     eng=state["engine"]
     log.info("engine ready in %.1fs | %s", time.perf_counter() - t, eng.health())
     try:
         yield
     finally:
+        folder_sync.stop.set()
+        sync_thread.join()
         state.clear()
 
 
 app = FastAPI(title="RAG Demo RAG Service", version="1.0", lifespan=lifespan)
 
 
+# 为请求保留或生成追踪编号，便于从接口错误定位对应日志。
 @app.middleware("http")
 async def request_id_mw(request: Request, call_next):
     rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
@@ -44,6 +50,7 @@ async def request_id_mw(request: Request, call_next):
     return response
 
 
+# 配置了服务令牌时才验证请求。此令牌不同于大模型供应商的密钥。
 def _check_token(request: Request) -> None:
     token = os.environ.get("RAG_SERVICE_TOKEN")
     if not token:
@@ -107,11 +114,13 @@ def _engine(request: Request) -> Engine:
     return eng
 
 
+# 仅确认服务进程可响应，不代表索引已经加载。
 @app.get("/health/live")
 def health_live():
     return {"status": "ok"}
 
 
+# 返回当前集合和数据规模，便于确认检索服务已可用。
 @app.get("/health/ready")
 def health_ready(request: Request):
     eng = state.get("engine")
@@ -122,6 +131,7 @@ def health_ready(request: Request):
     return {"ready": True, **eng.health()}
 
 
+# 通用混合检索，适合检查原始排序和过滤条件。
 @app.post("/v1/search")
 def search(req: SearchRequest, request: Request):
     _check_token(request)
@@ -136,6 +146,7 @@ def search(req: SearchRequest, request: Request):
     return result
 
 
+# 业务检索在普通召回之上处理型号、意图、追问和无依据场景。
 @app.post("/v1/business/search")
 def business_search(req: SearchRequest, request: Request):
     _check_token(request)
@@ -145,6 +156,7 @@ def business_search(req: SearchRequest, request: Request):
     return result
 
 
+# 按分块、章节或页码回取原文，为候选证据补全上下文。
 @app.post("/v1/fetch")
 def fetch(req: FetchRequest, request: Request):
     _check_token(request)

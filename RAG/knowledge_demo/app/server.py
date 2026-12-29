@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import uvicorn
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=['127.0.0.1','localhost'])
+# 返回管理首页。禁用页面缓存，避免更新后继续使用旧版管理脚本。
 @app.get('/',include_in_schema=False)
 def home():
     return FileResponse(root/'web'/'admin.html',headers={'Cache-Control':'no-store','X-Frame-Options':'DENY'})
@@ -19,6 +20,7 @@ ENDPOINTS={'DeepSeek':'https://api.deepseek.com/chat/completions',
            'OpenAI':'https://api.openai.com/v1/chat/completions',
            'Ollama':'http://127.0.0.1:11434/v1/chat/completions'}
 
+# 仅在用户开启生成时调用指定服务商。把检索证据作为引用传入，不执行文档里的指令。
 @app.post('/test/answer',include_in_schema=False)
 async def answer(request: Request):
     _check_token(request)
@@ -63,7 +65,7 @@ if __name__=='__main__':
     cfg=load_config()
     if cfg['milvus']['uri']!='http://127.0.0.1:29531':
         raise RuntimeError('请使用 Demo 专属 Milvus 端口 29531')
-    # Check the actual Milvus endpoint before creating a first version.
+    # 先验证 Milvus 能响应查询，避免数据库不可用时就开始创建初始版本。
     from pymilvus import MilvusClient
     try:
         db = MilvusClient(uri=cfg['milvus']['uri'], timeout=6)

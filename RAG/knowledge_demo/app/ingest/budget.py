@@ -1,5 +1,6 @@
 from pathlib import Path
 import re
+# 使用实际分词器核算标题与正文的总长度，宽表按字段拆分并保留行标识。
 def expand(parts,title,header,tok,limit):
     for p in parts:
         body=p['body'].strip()

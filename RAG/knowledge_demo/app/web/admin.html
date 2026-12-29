@@ -2,7 +2,7 @@
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f5f7f9;color:#182b38;font:14px/1.6 "Microsoft YaHei",sans-serif}header{background:#102e35;color:white}nav,main{max-width:1240px;margin:auto;padding:0 32px}nav,.bar,.tools,.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap}nav{min-height:72px;gap:22px}nav b{font-size:19px;letter-spacing:.5px}nav b:before{content:'▤';color:#82e2cf;margin-right:12px;font-size:23px}button,input,select,a{font:inherit;color:inherit}a{text-decoration:none}button,a{cursor:pointer;border:1px solid #dce4e8;border-radius:7px;background:white;padding:8px 15px}button:hover,a:hover{background:#eff8f6}button:disabled{opacity:.45;cursor:default}nav button,nav a{border:0;background:transparent;color:#bdcfd1;padding:8px 12px}nav button.active,nav button:hover,nav a:hover{background:#295058;color:white}.spacer{flex:1}.primary{background:#087566;color:white;border-color:#087566}.primary:hover{background:#085d52}.red{color:#ac3937}.dim,small{color:#637786;font-size:13px}.bar{justify-content:space-between;margin:30px 0 20px}h1{font-size:26px;margin:0 0 4px}h2{font-size:18px;margin:0 0 12px}section,dialog{background:white;border:1px solid #dfe6eb;border-radius:12px;box-shadow:0 2px 5px #122a3605}section{margin-bottom:18px;overflow:hidden}.tools,.pad{padding:18px 20px}input,select{padding:9px 12px;border:1px solid #ccd8df;border-radius:6px;background:white}input[type=search]{flex:1;min-width:180px}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}th,td{border-top:1px solid #e8edf0;padding:13px 18px}th{color:#5d7383;background:#f7f9fb;font-weight:500;font-size:13px}td:first-child{max-width:500px;white-space:normal;overflow-wrap:anywhere}td small{display:block;margin-top:4px}td button{border:0;color:#087566;padding:4px 9px}.tag{color:#23625d;background:#eaf6f3;font-size:12px;border-radius:4px;padding:4px 8px}dialog{color:inherit;width:min(94vw,530px);padding:26px}dialog::backdrop{background:#132e4066}dialog input{width:100%;margin:8px 0 14px}dialog .actions{justify-content:flex-end;margin-top:22px}progress{accent-color:#087566;width:100%;height:12px}#job{border-left:4px solid #087566}#job.failed{border-left-color:#b44232}#job b{margin-right:16px}#err{background:#ffedeb;color:#932d23;padding:12px}#connection{color:#8de1ce;font-size:12px}#pagination{justify-content:flex-end}#pagination span{margin-right:auto}.scroll{overflow:auto}main{padding-bottom:42px}@media(max-width:760px){nav,main{padding:12px}nav{gap:3px}nav b{width:100%}.bar{margin:10px 0}td,th{padding:10px}.tools{padding:12px}}
 </style>
-<header><nav><b>RAG Demo · 模拟资料</b><button data-tab="docs" class="active">文档管理</button><button data-tab="tasks">入库任务</button><button data-tab="backups">备份与恢复</button><a href="/test">检索测试 ↗</a><span class="spacer"></span><span id="connection">正在连接</span></nav></header>
+<header><nav><b>知识库管理</b><button data-tab="docs" class="active">文档管理</button><button data-tab="tasks">入库任务</button><button data-tab="backups">备份与恢复</button><a href="/sync">数据源同步</a><a href="/test">检索测试 ↗</a><span class="spacer"></span><span id="connection">正在连接</span></nav></header>
 <main><div class="bar"><div><h1 id="heading">文档管理</h1><div class="dim" id="stats"></div></div><div class="actions"><button id="backup">创建备份</button><button class="primary" id="upload">＋ 上传文档</button></div></div>
 <section id="login" hidden class="pad"><input type="password" id="token" placeholder="输入服务令牌"><button id="enter">连接</button></section>
 <section id="err" hidden></section><section id="job" class="pad" hidden role="status"></section>
@@ -15,6 +15,7 @@ const $=s=>document.querySelector(s), el=(p,t,s='',cl='')=>{let a=document.creat
 const names={upload:'上传并入库',update:'更新文档',delete:'删除文档',backup:'创建备份',restore:'恢复备份'},states={running:'执行中',done:'已完成',failed:'失败',interrupted:'中断'}
 let db,tab='docs',page=0,busy=false,mode,id,rev,timer,waiting=false,seq=0
 function error(s){$('#err').hidden=!s;$('#err').textContent=s}
+// 管理请求带上服务令牌和来源标记，下载备份时按二进制处理响应。
 async function api(url,body,download=false){
  let h={'X-DS3':'1'};if($('#token').value)h.Authorization='Bearer '+$('#token').value
  let r=await fetch('/manage'+url,{method:body?'POST':'GET',headers:h,body,cache:'no-store'})
@@ -22,6 +23,7 @@ async function api(url,body,download=false){
  if(!r.ok){let a=await r.json();throw Error(a.detail||a.error?.message||'请求失败')}
  return download?r.blob():r.json()}
 function btn(p,t,fn,disabled=false,cl=''){let b=el(p,'button',t,cl);b.disabled=disabled;b.onclick=fn;return b}
+// 打开对话框时记录当前版本，提交时让服务端检测并发修改。
 function openBox(act,d={}){
  if(!db||busy)return
  mode=act;id=d.doc_id||d.id;rev=db.version;$('#edit').reset()
@@ -37,6 +39,7 @@ $('#edit').onsubmit=async e=>{
  $('dialog').close();waiting=true;error('');$('#connection').textContent='正在提交…';render()
  try{await api('/'+mode,form)}catch(e){error(e.message)}
  finally{waiting=false;await reload()}}
+// 根据当前标签、筛选条件和页码刷新列表，不修改服务端数据。
 function render(){
  if(!db)return
  let j=db.jobs[0],box=$('#job');busy=waiting||j?.status==='running'
@@ -70,6 +73,7 @@ function render(){
  let p=$('#pagination');p.replaceChildren();el(p,'span','共 '+rows.length+' 条　·　第 '+(page+1)+' 页','dim');btn(p,'上一页',()=>{page--;render()},!page);btn(p,'下一页',()=>{page++;render()},(page+1)*12>=rows.length)
  $('#note').textContent='当前版本 '+db.version+'　·　'+db.stats.collection+'　·　仅本机访问。备份包含原始资料，请妥善保管。'
 }
+// 只接收最新一次请求的结果，避免旧响应覆盖刚发布的文档列表。
 async function reload(){
  let ticket=++seq;clearTimeout(timer)
  try{let data=await api('');if(seq!==ticket)return;db=data;$('#login').hidden=true;$('#connection').textContent='● 本机已连接';render()}
@@ -79,4 +83,3 @@ document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{document.query
 $('#cancel').onclick=()=>$('dialog').close();$('#upload').onclick=()=>openBox('upload');$('#backup').onclick=()=>openBox('backup')
 $('#search').oninput=$('#kind').onchange=()=>{page=0;render()};$('#refresh').onclick=$('#enter').onclick=()=>{error('');reload()};reload()
 </script></html>
-

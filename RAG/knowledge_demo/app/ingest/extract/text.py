@@ -5,6 +5,7 @@ import io
 import re
 
 
+# 尝试多种编码读取文本，兼容不同来源的中文资料。
 def read_text_auto(path: str) -> str:
     with open(path, "rb") as f:
         raw = f.read()
@@ -45,6 +46,7 @@ def extract_txt(path: str) -> dict:
             "meta": {"meta_title": ""}}
 
 
+# 按行读取清单并保留字段名，供后续分组切块使用。
 def extract_csv(path: str) -> dict:
     text = read_text_auto(path)
     rows = list(csv.reader(io.StringIO(text)))

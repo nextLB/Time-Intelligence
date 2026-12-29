@@ -1,4 +1,4 @@
-"""Read-only extraction. No Office automation, macro execution or URL fetching."""
+"""只读解析文档，不启动 Office、不执行宏，也不访问文档中的外部链接。"""
 from pathlib import Path
 import re,sys,zipfile
 from datetime import date,datetime
@@ -15,6 +15,7 @@ def result(pages):
     if not any(p['blocks'] for p in pages):raise ValueError('未找到可提取的正文，请检查隐藏内容、加密或纯图片文件')
     return {'pages':pages,'meta':{},'warnings':[]}
 
+# 解压前检查 Office 文档的压缩包结构和大小。
 def check_package(path):
     from defusedxml.ElementTree import fromstring
     with zipfile.ZipFile(path) as z:
@@ -37,8 +38,9 @@ def text(v,fmt=''):
         if isinstance(v,float) and v.is_integer():return str(int(v))
     return str(v).strip()
 
+# 将每行单元格与列名配对，保留工作表中的原始行号。
 def table_lines(rows,section,locator):
-    # Use the first populated row after a single-cell title as field labels.
+    # 跳过单格标题，用第一个有效的多列行作为后续数据的字段名。
     header=None
     for n,cells in rows:
         data={k:v for k,v in cells.items() if v}
@@ -50,6 +52,7 @@ def table_lines(rows,section,locator):
             line='；'.join(f"{header.get(k,'列'+str(k))}：{v}" for k,v in data.items())
         yield block(f'第{n}行　{line}',section,locator(n))
 
+# 分别读取新旧工作簿，按工作表组织页面，不执行公式或宏。
 def excel(path):
     pages=[]
     def add(idx,name,rows):
@@ -107,6 +110,7 @@ def excel(path):
             if cache:cache.close()
     return result(pages)
 
+# 按幻灯片提取文本框、组合形状和表格，保留原始页序以便引用。
 def pptx_file(path):
     check_package(path)
     from pptx import Presentation
@@ -128,6 +132,7 @@ def pptx_file(path):
         pages.append(page(i,[block(body,sec,loc)]))
     return result(pages)
 
+# 解析标题层级、正文、代码和表格，使用块起始行定位引用。
 def markdown(path):
     from markdown_it import MarkdownIt
     raw=read_text_auto(path)
@@ -155,6 +160,7 @@ def markdown(path):
         elif t.type in ('fence','code_block'):emit(t.content,t.map[0]+1)
     return result([page(0,blocks)])
 
+# 将带位置标记的内容块组织为检索片段，并按章节汇总原文。
 def parts(doc):
     rows=[];secs={}
     for pg in doc['pages']:
@@ -169,7 +175,7 @@ def parts(doc):
     return rows,list(secs.values()),dict(dup=0,short=0)
 
 def binary_ppt(path):
-    """PPT 97-2003: follow current edit chain, not obsolete saved slide records."""
+    """解析旧版 PPT 时沿当前编辑记录链查找幻灯片，避免读入已废弃的历史记录。"""
     import olefile,struct
     with olefile.OleFileIO(path) as ole:
         if ole.exists('EncryptedSummary'):raise ValueError('请先解除演示文稿加密')

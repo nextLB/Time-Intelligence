@@ -52,6 +52,7 @@ def tokens(text: str):
 # 过滤条件：白名单字段，只接受结构化参数
 # ----------------------------------------------------------------------------
 
+# 将允许的筛选项统一为内部格式，供向量检索和关键词检索共同使用。
 def normalize_filters(raw) -> dict | None:
     if raw is None:
         return None
@@ -82,6 +83,7 @@ def normalize_filters(raw) -> dict | None:
     return f or None
 
 
+# 把已校验的条件转换为 Milvus 标量过滤表达式。
 def milvus_expr(f: dict | None) -> str:
     if not f:
         return ""
@@ -95,6 +97,7 @@ def milvus_expr(f: dict | None) -> str:
     return " and ".join(parts)
 
 
+# 在内存中应用对应条件，避免关键词召回绕过文档范围限制。
 def make_pred(f: dict | None):
     if not f:
         return None
@@ -112,9 +115,10 @@ def make_pred(f: dict | None):
 
 
 # ----------------------------------------------------------------------------
-# BM25（启动时从 Milvus 读行建内存倒排；文档变化后需重启）
+# BM25 在引擎加载时读取 Milvus 建立内存倒排索引，发布新版本时随新引擎重建。
 # ----------------------------------------------------------------------------
 
+# 记录词频和文档长度，按查询词命中程度计算稀疏检索得分。
 class BM25Index:
     def __init__(self, rows: list[dict]):
         self.rows: dict[str, dict] = {r["chunk_id"]: r for r in rows}
@@ -164,6 +168,7 @@ class Models:
             rr, local_files_only=True,
             dtype=torch.float16 if self.device == "cuda" and svc.get("fp16", True) else torch.float32).eval().to(self.device)
 
+    # 查询向量与入库向量采用相同的首位表示和归一化方式。
     def encode_query(self, query: str) -> list[float]:
         torch = self.torch
         with torch.inference_mode():
@@ -172,6 +177,7 @@ class Models:
             cls = self.encoder(**x).last_hidden_state[:, 0]
             return torch.nn.functional.normalize(cls)[0].tolist()
 
+    # 把问题和候选原文成对输入精排模型，分批计算相关性分数。
     def rerank(self, query: str, docs: list[str], max_length: int, batch: int) -> list[float]:
         torch = self.torch
         out: list[float] = []
@@ -188,6 +194,7 @@ class Models:
 # 引擎
 # ----------------------------------------------------------------------------
 
+# 每个版本独立加载文档和倒排表。切换版本时复用模型和推理锁，避免重复占用显存。
 class Engine:
     def __init__(self, cfg: dict | None = None, shared=None):
         self.cfg = cfg or load_config()
@@ -211,7 +218,7 @@ class Engine:
                 rows.extend(batch)
         finally:
             it.close()
-        if not rows:
+        if not rows and not self.cfg.get("allow_empty"):
             raise RuntimeError("empty collection")
         self.bm25 = BM25Index(rows)
         self.rows = self.bm25.rows
@@ -233,9 +240,11 @@ class Engine:
         ):
             raise RuntimeError("Milvus and local fetch files differ")
         self.ready = True
-        self.search("知识库检索预热", 1, None, False)
+        if rows:
+            self.search("知识库检索预热", 1, None, False)
 
     # ---------- fetch 数据 ----------
+    # 读取本地分块和章节，建立按编号、章节及文档内顺序回查的映射。
     def _load_fetch_data(self) -> None:
         data: Path = self.cfg["paths"]["data_dir"]
         self.chunks: dict[str, dict] = {}
@@ -313,7 +322,7 @@ class Engine:
         best = max(starts, key=score)
         return head[:80] + "\n" + body[best:best + budget]
 
-    # ---------- search ----------
+    # ---------- 混合检索 ----------
     def search(self, query: str, top_k: int = 4, filters=None, use_cache: bool = True, priority=None) -> dict:
         query = (query or "").strip()
         if not (1 <= len(query) <= 2048):
@@ -361,13 +370,14 @@ class Engine:
                 timings["bm25"] = round((time.perf_counter() - t) * 1000, 2)
 
                 t = time.perf_counter()
+                # 按排名倒数融合两路结果，避免直接相加不同量纲的相似度和关键词得分。
                 rrf: dict[str, float] = defaultdict(float)
                 for channel in (dense, sparse):
                     for pos, cid in enumerate(channel, 1):
                         rrf[cid] += 1.0 / (rrf_k + pos)
                 protected = set(list(dense)[:reserve] + list(sparse)[:reserve])
-                # Protect at most two explicit title + section matches from the
-                # already filtered recall set. Never override the reranker.
+                # 从已过滤的召回结果中，最多保留两条标题和章节均明确匹配的候选。
+                # 保护规则只影响进入精排的候选，不直接指定最终名次。
                 if cfg.get('protect_section',False) and pool>len(protected):
                     compact=lambda s: ''.join(s.casefold().split())
                     question=compact(query)
@@ -394,6 +404,7 @@ class Engine:
                 keys = sorted(rrf, key=lambda k: (k not in protected, -rrf[k]))[:pool]
                 keys = sorted(keys, key=lambda k: -rrf[k])
                 docs = [self._rerank_text(query, self.rows[k]) for k in keys]
+                # 仅对筛选后的候选执行精排，模型输出与候选列表按位置一一对应。
                 logits = self.models.rerank(query, docs, max_len, batch) if keys else []
                 final = dict(zip(keys, logits, strict=True))
                 timings["rerank"] = round((time.perf_counter() - t) * 1000, 2)
@@ -401,7 +412,7 @@ class Engine:
                 hits_all = []
                 ordered=sorted(keys,key=lambda k:-(final[k]+min(6,boosts.get(k,0)*3)))
                 if priority and priority[0]=='maintenance' and boosts:
-                    # Prefer the longest exact component name to incidental substrings.
+                    # 优先匹配最长的完整部件名，避免短名称误中其他部件。
                     best_name=max(boosts.values())
                     if best_name:
                         ordered.sort(key=lambda k:boosts.get(k,0)!=best_name)
@@ -442,7 +453,8 @@ class Engine:
         finally:
             self.lock.release()
 
-    # ---------- fetch ----------
+    # ---------- 原文回查 ----------
+    # 按请求选择原文范围，对返回文本限长，控制下游上下文大小。
     def fetch(self, payload: dict) -> dict:
         if not isinstance(payload, dict):
             raise BadRequest("invalid_body", "请求体必须是 JSON 对象")
@@ -523,10 +535,12 @@ class Engine:
                 "first_page": s["first_page"], "last_page": s["last_page"],
                 "chars": s["chars"], "truncated": tr}
 
+    # 只在同一文档内按序号查找相邻分块，防止跨文档拼接。
     def _neighbor(self, doc_id: str, idx: int) -> str | None:
         c = self.sibling.get((doc_id, idx))
         return c["chunk_id"] if c else None
 
+    # 从清洗产物中回取指定页的原文，不重新解析上传文件。
     def _page_text(self, doc_id: str, page_no: int) -> str:
         path = self.cfg["paths"]["data_dir"] / "cleaned" / f"{doc_id}.json"
         if not path.exists():
@@ -538,7 +552,7 @@ class Engine:
                 return "\n\n".join(parts)
         raise NotFound(f"未找到该页: doc_id={doc_id} page={page_no}")
 
-    # ---------- docs ----------
+    # ---------- 文档目录 ----------
     def docs(self, category_prefix: str | None = None, kind: str | None = None) -> dict:
         if kind and kind not in KINDS:
             raise BadRequest("invalid_kind", f"kind 只能是 {sorted(KINDS)}")

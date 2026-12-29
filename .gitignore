@@ -30,3 +30,6 @@ dist/
 # 程序运行
 logs/
 
+
+# Agent 知识库本地运行数据
+/smallest_datasets/RAG/Milvus/

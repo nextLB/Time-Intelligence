@@ -176,3 +176,6 @@ xlrd==2.0.2
 xxhash==4.1.0
 yarl==1.25.1
 zstandard==0.25.0
+
+# Agent knowledge base
+-r Agent_Harness/Agent/knowledge_base/requirements.txt

@@ -1,0 +1,33 @@
+name: ti-rag-demo
+services:
+  # 存放 Milvus 的集合定义等元数据。
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.25
+    command: etcd --advertise-client-urls=http://etcd:2379 --listen-client-urls=http://0.0.0.0:2379 --data-dir=/etcd
+    volumes: ["metadata:/etcd"]
+  # 为 Milvus 提供对象存储，与知识库的原始文档目录分开管理。
+  minio:
+    image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z
+    command: server /data
+    volumes: ["objects:/data"]
+  # 以单机模式启动向量数据库，仅将服务端口映射到本机回环地址。
+  milvus:
+    image: milvusdb/milvus:v3.0.8
+    command: ["milvus", "run", "standalone"]
+    depends_on: [etcd, minio]
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+    ports:
+      - "127.0.0.1:29531:19530"
+    volumes: ["index:/var/lib/milvus"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 5s
+      timeout: 4s
+      retries: 40
+volumes:
+  # 命名卷由当前 Docker 引擎持久化，普通停止和启动不会清空数据。
+  metadata:
+  objects:
+  index:

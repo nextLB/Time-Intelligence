@@ -472,11 +472,11 @@ DINGTALK_RECONCILE_ENABLED = os.getenv(
 ).strip().lower() in ("1", "true", "yes", "on")
 DINGTALK_RECONCILE_INTERVAL_SECONDS = _env_int(
     "DINGTALK_RECONCILE_INTERVAL_SECONDS",
-    120,
+    6000,
 )
 DINGTALK_RECONCILE_COOLDOWN_SECONDS = _env_int(
     "DINGTALK_RECONCILE_COOLDOWN_SECONDS",
-    30,
+    600,
 )
 
 # 钉钉审批表单 schema 的引擎侧导出目录

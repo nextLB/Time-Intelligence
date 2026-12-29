@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据源同步 · RAG Demo</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7f9;color:#182b38;font:14px/1.65 "Microsoft YaHei",sans-serif}
+header{background:#102e35;color:white}nav,main{max-width:1240px;padding:0 28px;margin:auto}nav,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+nav{min-height:62px;gap:24px}a{color:#cde5e2;text-decoration:none}nav b{margin-right:auto}main{padding-bottom:48px}
+section,dialog{background:white;border:1px solid #d9e3e7;border-radius:12px;margin:12px 0;padding:19px}
+h1{font-size:24px;margin:26px 0 2px}h2{font-size:17px;margin:22px 0 10px}h3{margin:0;font-size:16px}
+small,.muted{color:#607683;font-size:13px}p{margin:5px 0 16px}button,input,select{font:inherit;border-radius:7px;color:inherit;padding:7px 12px;border:1px solid #cddadf;background:white}
+button{cursor:pointer}button:hover{background:#edf6f5}.primary,.primary:hover{background:#06786e;color:white;border-color:#06786e}
+input[type=number]{width:102px}#path{flex:1;min-width:190px}.tag{background:#e6f5ef;color:#076458;padding:3px 10px;border-radius:7px}
+.bad,#error{color:#af331c}#error{position:sticky;top:0;background:#fff4eb;z-index:1}#error:not(:empty){padding:10px}
+table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:11px 9px;border-bottom:1px solid #e5ecef;vertical-align:middle}th{color:#607683;font-weight:500}td{overflow-wrap:anywhere;min-width:80px}td button{margin:3px}progress{accent-color:#06786e;width:110px} .scroll{overflow:auto}dialog{margin:auto;width:min(960px,95vw);max-height:86vh}dialog::backdrop{background:#0c233477}dialog .scroll{max-height:54vh}.wide{flex:1;min-width:220px;overflow-wrap:anywhere}
+@media(max-width:680px){main,nav{padding:0 12px}section{padding:12px}nav{gap:12px}table{min-width:660px}}
+</style>
+<header><nav><b>RAG Demo</b><a href="/">文档管理</a><strong>数据源同步</strong><a href="/test">检索测试 ↗</a></nav></header>
+<main><h1>数据源同步</h1>
+<p class="muted">读取运行服务的 Windows 电脑上的目录，包含子目录。只导入可信资料。文件移除后保留库内副本。</p>
+<div id="error" role="alert"></div>
+<section id="login" hidden><input type="password" id="token" placeholder="服务令牌"> <button onclick="refresh()">连接</button></section>
+<section><form class="row" id="create"><input id="name" required maxlength="40" placeholder="数据源名称"><input id="path" required placeholder="例如 D:\KnowledgeData\培训资料"><button class="primary">登记目录</button></form>
+<small>本地单文件上限 <span id="limit"></span> MiB。登记后默认仅手动操作。建议先扫描预览，再开始入库。文档分类为「同步 / 数据源名称 / 原目录」。</small></section>
+<h2>已登记目录</h2><div id="sources"></div>
+<h2>同步任务</h2>
+<section class="scroll"><table><thead><tr><th>来源 / 任务编号</th><th>方式</th><th>状态</th><th>进度</th><th>说明</th><th>操作</th></tr></thead><tbody id="jobs"></tbody></table></section>
+<small>同步与手动上传共用写入队列。发布开始后不可暂停或取消。空文件和占位说明会跳过，超限或无效文件待处理。只有临时故障自动重试，最多 3 次。</small></main>
+<dialog id="report"><div class="row"><h3 class="wide">任务报告</h3><button onclick="document.querySelector('dialog').close()">关闭</button></div>
+<p id="summary"></p><div class="row"><select id="filter"></select><button id="download">导出 JSON</button></div>
+<div class="scroll"><table><thead><tr><th>文件</th><th>处理结果</th><th>说明 / 重复来源</th></tr></thead><tbody id="files"></tbody></table></div><div class="row" id="pages"></div></dialog>
+<script>
+const $=s=>document.querySelector(s), node=(p,t,v='',cls='')=>{let a=document.createElement(t);a.textContent=v;a.className=cls;p.append(a);return a}
+const labels={scan:'扫描预览',run:'开始入库',retry:'重试失败',auto:'自动同步',queued:'排队中',running:'执行中',publishing:'校验发布',done:'完成',failed:'失败',partial:'有失败项',retrying:'等待重试',paused:'已暂停',cancelled:'已取消',pause:'暂停',cancel:'取消',resume:'继续',added:'新增',updated:'更新',moved:'移动',unchanged:'未变化',missing:'源文件缺失',duplicate:'重复跳过',waiting:'等待稳定',skipped:'已跳过',pending:'待处理'}
+function button(p,t,fn,cls=''){let b=node(p,'button',t,cls);b.onclick=fn;return b}
+async function api(op,body){
+ let h={'Content-Type':'application/json','X-DS3':'1'}
+ if($('#token').value)h.Authorization='Bearer '+$('#token').value
+ let res=await fetch('/manage/sync/'+op,{method:body?'POST':'GET',headers:h,body:body?JSON.stringify(body):undefined,cache:'no-store'})
+ let j=await res.json()
+ if(!res.ok){if(res.status===401)$('#login').hidden=false;throw Error(j.detail||j.error?.message||'请求失败')}
+ $('#login').hidden=true;return j
+}
+function fail(e){$('#error').textContent=e.message}
+let dirty=false,previous='',current,page=0
+// 操作成功后重新读取队列。提交成功只表示任务已受理。
+async function act(op,id,values={}){
+ try{await api(op,{id,...values});$('#error').textContent=''
+ if(op==='add')$('#create').reset()
+ if(['settings','remove'].includes(op)){dirty=false;previous=''}
+ await refresh()}catch(e){fail(e)}
+}
+$('#create').onsubmit=e=>{e.preventDefault();act('add','',{name:$('#name').value,path:$('#path').value})}
+// 登记和自动同步分开控制，保存设置后才按选定的周期执行。
+function source(s){
+ let box=node($('#sources'),'section'),row=node(box,'div','','row')
+ node(row,'h3',s.name,'wide');node(row,'span',s.auto?'自动同步已开启':'仅手动',s.auto?'tag':'muted')
+ node(box,'p',s.path,'wide');if(s.error)node(box,'p',s.error,'bad')
+ let controls=node(box,'div','','row')
+ for(let k of ['scan','run','retry'])button(controls,labels[k],()=>act(k,s.id),k==='run'?'primary':'')
+ button(controls,'移除登记',()=>{if(confirm('停止跟踪此目录？原文件及库内文档均会保留。'))act('remove',s.id)})
+ let settings=node(box,'div','','row');settings.style.marginTop='14px'
+ let fields={}
+ for(let [k,title,type] of [['auto','定时同步','checkbox'],['watch','监听变化','checkbox'],['seconds','全量间隔（秒）','number'],['stable','稳定时间（秒）','number']]){
+  let l=node(settings,'label',title+' '),a=node(l,'input');a.type=type;a.checked=!!s[k];a.value=s[k];fields[k]=a
+  a.oninput=()=>{dirty=true}
+ }
+ button(settings,'保存设置',()=>act('settings',s.id,Object.fromEntries(Object.entries(fields).map(([k,a])=>[k,a.type==='checkbox'?a.checked:Number(a.value)]))))
+ node(box,'small','勾选定时同步并保存后自动入库。额外开启监听会每 5 秒检查变化。关闭自动同步不会取消已排队任务。')
+}
+// 轮询任务状态时保留用户正在编辑的同步参数。
+async function refresh(){
+ try{let r=await api('status'),v=JSON.stringify(r.sources)
+ $('#limit').textContent=r.max_file_mib
+ if(!dirty&&v!==previous){$('#sources').replaceChildren();previous=v;r.sources.forEach(source)
+ if(!r.sources.length)node($('#sources'),'section','尚未登记目录。请在上方填写名称和绝对路径。','muted')}
+ let jobs=$('#jobs');jobs.replaceChildren()
+ for(let j of r.jobs){
+  let tr=node(jobs,'tr'),c=node(tr,'td',r.sources.find(s=>s.id===j.source)?.name||'已移除')
+  node(c,'div',j.id,'muted');node(tr,'td',labels[j.mode]);node(tr,'td',labels[j.status],['failed','partial'].includes(j.status)?'bad':'')
+  let bar=node(node(tr,'td'),'progress');bar.max=100;bar.value=j.percent;bar.title=j.percent+'%'
+  node(tr,'td',j.message);let ops=node(tr,'td')
+  if(['queued','running','paused','retrying'].includes(j.status)){
+    let k=j.status==='paused'?'resume':'pause'
+    button(ops,labels[k],()=>act(k,j.id));button(ops,'取消',()=>act('cancel',j.id))
+  }
+  button(ops,'报告',()=>report(j.id))
+ }
+ if(!r.jobs.length)node(node(jobs,'tr'),'td','暂无任务','muted').colSpan=6
+ }catch(e){fail(e)}
+}
+// 按需读取单次任务的文件明细，避免每次轮询都下载完整报告。
+async function report(id){
+ try{current=await api('report/'+id);let counts={}
+ for(let r of current.report)counts[r.status]=(counts[r.status]||0)+1
+ let f=$('#filter');f.replaceChildren();node(f,'option','全部文件').value=''
+ for(let [k,n] of Object.entries(counts))node(f,'option',labels[k]+' '+n).value=k
+ $('#summary').textContent=(current.mode==='scan'?'预览不验证解析效果。':current.status==='done'||current.status==='partial'?'已编码 '+current.encoded+' 个新文本。':'尚未确认发布。')+Object.entries(counts).map(([k,n])=>labels[k]+' '+n).join(' · ')
+ page=0;draw();$('#report').showModal()}catch(e){fail(e)}
+}
+// 按状态过滤后每页显示五十条，导出仍使用完整报告。
+function draw(){
+ let files=current.report.filter(r=>!$('#filter').value||r.status===$('#filter').value)
+ $('#files').replaceChildren()
+ for(let r of files.slice(page*50,page*50+50)){let tr=node($('#files'),'tr');node(tr,'td',r.path);node(tr,'td',labels[r.status]);node(tr,'td',r.detail)}
+ let p=$('#pages');p.replaceChildren()
+ button(p,'上一页',()=>{page--;draw()}).disabled=!page;node(p,'span',page+1+' / '+Math.max(1,Math.ceil(files.length/50)))
+ button(p,'下一页',()=>{page++;draw()}).disabled=(page+1)*50>=files.length
+}
+$('#filter').onchange=()=>{page=0;draw()}
+$('#download').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(current,null,2)],{type:'application/json'}));a.download=current.id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+refresh();setInterval(refresh,2500)
+</script></html>

@@ -82,6 +82,9 @@ public:
     // 绑定附件栏容器；绑定后立即渲染一次。
     void setContainer(QWidget *attachmentBar);
 
+    // 绑定外层滚动容器（可选）；附件栏显示/隐藏时同步控制它。
+    void setScrollContainer(QWidget *scroll);
+
     // 从本地文件加载图片。
     void addFile(const QString &path);
 
@@ -105,6 +108,7 @@ private:
     void notify(const QString &message);
 
     QWidget *m_attachmentBar = nullptr;  // 附件栏容器（不拥有）
+    QWidget *m_scrollContainer = nullptr; // 外层滚动容器（不拥有）
     QList<PendingImage> m_images;        // 当前待发送图片
     NoticeCallback m_notice;             // 错误提示回调
 };
@@ -222,7 +226,12 @@ private:
     );
     void collectDroppedFiles(const QMimeData *mime);
 
-    void beginFileUpload(const PendingFile &file);
+    // 依次上传上传队列中的下一个文件（当前文件状态在 m_upload）。
+    void startNextFileUpload();
+    // 开始上传单个文件；失败时通过 abortFileUpload 收尾并返回 false。
+    bool startSingleFileUpload(const PendingFile &file);
+    // 整批文件上传完成后，发送暂存的文字/图片请求。
+    void sendPendingAfterUpload();
     void sendNextUploadChunk();
     void finishFileUpload();
     void cancelFileUpload();
@@ -301,7 +310,16 @@ private:
     BackendFileAttachments m_files;         // 文件附件管理
     ActiveUpload m_upload;                  // 当前文件上传状态
     QTimer m_uploadTimeoutTimer;            // 上传超时定时器
-    QString m_pendingChatText;              // 文件上传完成后待发送的文字
+
+    // 批量上传队列（一次可多选多个文档，逐个串行上传）。
+    QList<PendingFile> m_uploadQueue;       // 尚未开始上传的文件队列
+    int m_uploadBatchTotal = 0;             // 本批文件总数
+    int m_uploadBatchIndex = 0;             // 当前上传的是第几个（1 起始）
+
+    // 文件全部上传完成后待发送的内容（文字 + 图片）。
+    QString m_pendingChatText;
+    QJsonArray m_pendingChatImages;
+    int m_pendingImageCount = 0;
 
     // 登录 / 注册请求发出前暂存的凭据。
     // 只有服务端确认成功后，才写入本地账号簿。

@@ -74,6 +74,7 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 # Windows 桌面构建中它等价于原来的 add_executable。
 qt_add_executable(main
     main.cpp
+    client_config.h
 
     # 主窗口
     main_window.cpp

@@ -1,6 +1,7 @@
 #include "backend_renderer.h"
 
 #include "backend_event_handler.h"
+#include "client_config.h"
 #include "main_window.h"
 #include "ui_theme.h"
 
@@ -49,7 +50,8 @@ const ThemeColors &uiTheme()
 
 // 消息卡片 / 工具卡片底部有 padding + margin，判断“是否在底部”
 // 时需要留出一定容差，否则会被误判成用户已经向上翻页。
-constexpr int kBottomScrollTolerance = 48;
+constexpr int kBottomScrollTolerance =
+    ClientConfig::kBottomScrollTolerance;
 
 } // namespace
 
@@ -1500,7 +1502,9 @@ void scheduleAssistantRender(
     if (!state.renderTimer) {
         state.renderTimer = new QTimer(chatView);
         state.renderTimer->setSingleShot(true);
-        state.renderTimer->setInterval(40);
+        state.renderTimer->setInterval(
+            ClientConfig::kAssistantRenderIntervalMs
+        );
 
         QPointer<QTextEdit> safeChatView(chatView);
         QObject::connect(
@@ -1774,7 +1778,9 @@ void appendToolCallOutput(
     if (!state.toolRenderTimer) {
         state.toolRenderTimer = new QTimer(ui.chatView);
         state.toolRenderTimer->setSingleShot(true);
-        state.toolRenderTimer->setInterval(60);
+        state.toolRenderTimer->setInterval(
+            ClientConfig::kToolRenderIntervalMs
+        );
 
         QPointer<QTextEdit> safeChatView(ui.chatView);
 

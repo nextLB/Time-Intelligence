@@ -13,6 +13,7 @@
 #include <QString>
 
 #include "Backend/backend_controller.h"
+#include "client_config.h"
 #include "harness_version.h"
 #include "main_window.h"
 #include "ui_theme.h"
@@ -38,11 +39,11 @@ int main(int argc, char *argv[])
 
     MainWindow window;
 
+    // 后端地址与端口统一在 client_config.h 中配置
+    // （修改后重新 CMake 构建生效）。
     BackendController controller(
-//         "127.0.0.1",
-       "218.94.152.6",
-//         9000,
-        20001,
+        ClientConfig::kBackendHost,
+        ClientConfig::kBackendPort,
         &window
     );
 

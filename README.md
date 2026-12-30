@@ -114,5 +114,13 @@ Once it runs successfully, you can find an .apk installation file at the path bu
 ## Common questions and answers
 
 
+## License
 
+本项目 **Time-Intelligence / Agent Harness** 基于 **Apache License 2.0** 开源。
+
+Copyright 2026 nextLB.
+
+完整许可条款请参见 [LICENSE.txt](LICENSE.txt)。
+
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 

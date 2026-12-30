@@ -5,36 +5,79 @@ import logging
 import os
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from pymilvus import MilvusClient
 
-from ingest.config import load_config
+from ..ingest.config import load_config
 from .engine import BadRequest, Busy, Engine, NotFound
 
 log = logging.getLogger("ds3.rag")
 state: dict = {}
 
 
-# 先恢复知识库再启动目录同步，退出时等待工作线程停止后释放共享状态。
+@contextmanager
+def knowledge_runtime(cpu_only=False):
+    """独立启动和 Agent 内嵌共用同一把运行锁、索引和文件同步线程。"""
+    # 此运行锁使用 Windows 专用接口，仅在获取本机锁时才需要该模块。
+    import msvcrt
+    # 管理模块导入时会创建版本和任务目录，推迟到知识库实际启动时执行。
+    from .. import manager
+
+    cfg = load_config()
+    uri = cfg["milvus"]["uri"]
+    if uri != "http://127.0.0.1:29531":
+        raise RuntimeError("请使用知识库专属 Milvus 端口 29531")
+    with (manager.RUN / "running.lock").open("a+b") as lockfile:
+        lockfile.seek(0)
+        try:
+            msvcrt.locking(lockfile.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            raise RuntimeError("知识库已被占用，请先关闭另一个 Agent 或独立知识库") from exc
+
+        # 首次建库前确认数据库能响应，避免误建空版本。
+        db = MilvusClient(uri=uri, timeout=6)
+        try:
+            db.list_collections(timeout=6)
+        finally:
+            db.close()
+
+        # 导入会初始化同步队列表，必须先获得运行锁并确认 Milvus 可用。
+        from .. import folder_sync
+        started = time.perf_counter()
+        sync_thread = None
+        # 版本管理器会复制这份配置，入库与检索均遵循本次设备选择。
+        if cpu_only:
+            cfg["cpu_only"] = True
+        try:
+            manager.boot(state)
+            sync_thread = folder_sync.start(state)
+            log.info("知识库加载耗时 %.1fs | %s", time.perf_counter() - started,
+                     state["engine"].health())
+            yield state
+        finally:
+            if sync_thread is not None:
+                folder_sync.stop.set()
+                sync_thread.join()
+            # 后台手动发布也持有 gate，等待提交完成后再释放活动版本。
+            with manager.gate:
+                engine = state.get("engine")
+                state.clear()
+                if cpu_only:
+                    cfg.pop("cpu_only", None)
+                if engine is not None:
+                    engine.db.close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """仅供独立 Web 服务使用，内嵌时由 Agent 管理同一个生命周期。"""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    t = time.perf_counter()
-    from manager import boot
-    boot(state)
-    import folder_sync
-    sync_thread=folder_sync.start(state)
-    eng=state["engine"]
-    log.info("engine ready in %.1fs | %s", time.perf_counter() - t, eng.health())
-    try:
+    with knowledge_runtime():
         yield
-    finally:
-        folder_sync.stop.set()
-        sync_thread.join()
-        state.clear()
 
 
 app = FastAPI(title="RAG Demo RAG Service", version="1.0", lifespan=lifespan)
@@ -177,6 +220,7 @@ def docs(request: Request, category_prefix: str | None = None, kind: str | None 
 
 
 def main() -> None:
+    # 只有独立 HTTP 入口需要启动 Uvicorn，内嵌检索可以关闭 Web。
     import uvicorn
 
     cfg = load_config()

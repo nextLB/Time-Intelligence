@@ -1,9 +1,15 @@
-import os,re,zipfile,io
-from fastapi import APIRouter,Request,HTTPException,Depends
+import io
+import json
+import re
+import zipfile
+from pathlib import Path, PureWindowsPath
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
-from service.main import state,_check_token
-from manager import dispatch,ROOT,BACK,JOBS,read,VERS
-from pathlib import Path,PureWindowsPath
+
+from .manager import BACK, JOBS, ROOT, dispatch, read
+from .service.main import _check_token, state
+
 
 # 复用服务令牌校验。写操作还要核对网页来源和管理端请求头。
 def auth(request:Request):
@@ -79,15 +85,16 @@ async def submit(action:str,request:Request):
 # 返回数据源和任务摘要。完整文件清单只在用户打开报告时读取。
 @router.get('/manage/sync/status')
 def sync_status():
-    from folder_sync import summary
+    # 同步模块导入时会打开队列数据库，等服务取得运行锁后再加载。
+    from .folder_sync import summary
     return summary()
 
 
 # 按任务编号读取逐文件处理结果，供页面筛选和导出。
 @router.get('/manage/sync/report/{key}')
 def sync_report(key: str):
-    from folder_sync import one
-    import json
+    # 同步模块复用本文件的校验函数，延迟到请求时导入以避免循环依赖。
+    from .folder_sync import one
     try:
         job = one('jobs',key)
         job['report'] = json.loads(job['report'])
@@ -99,7 +106,8 @@ def sync_report(key: str):
 # 网页和命令行都通过这里入队，由后台工作线程统一写库。
 @router.post('/manage/sync/{operation}')
 def sync_action(operation: str, data: dict):
-    from folder_sync import action
+    # 注册路由时尚未取得运行锁，不能提前导入同步模块并初始化队列。
+    from .folder_sync import action
     try:
         return {'id':action(operation,data)}
     except (ValueError, OSError, TypeError, KeyError, AttributeError) as exc:

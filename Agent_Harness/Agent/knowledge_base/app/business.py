@@ -1,6 +1,12 @@
 """在原有 V5 索引上应用业务检索规则，不读取评测题的参考答案。"""
-import re,time,copy
-from service.engine import BadRequest,normalize_filters,make_pred
+import copy
+import re
+import time
+
+import pymupdf
+
+from .service.engine import BadRequest, make_pred, normalize_filters
+
 MODEL=re.compile(r'(?<![a-z0-9])(?:flycart\s*[- ]?\d+|fc\s*[- ]?\d+|t\s*[- ]?\d{2,})[a-z]?(?![a-z0-9])',re.I)
 WARRANTY=r'售后承诺|保固|保期|保修|质保|三包|保多久|保内'
 SERVICE=r'检修|更换周期|保养|定期检查|多久检查'
@@ -45,7 +51,6 @@ class Business:
     self.e=engine
     self.catalog={}
     self.warranty_pages={}
-    import pymupdf
     sources={r['doc_id']:r['source'] for r in engine.rows.values() if '产品介绍' in r['title'] and models(r['title'])}
     for did,path in sources.items():
         if not path.lower().endswith('.pdf'):continue

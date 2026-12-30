@@ -1,20 +1,27 @@
+import sys
 from pathlib import Path
-import sys,os
-root=Path(__file__).resolve().parent
-sys.path.insert(0,str(root))
-from service.main import app
-from fastapi.responses import FileResponse
-from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+import httpx
 import uvicorn
+from fastapi import Request
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+# 直接运行 app/server.py 时先补齐包路径，后面的相对导入才能与内嵌入口一致。
+root = Path(__file__).resolve().parent
+if not __package__:
+    sys.path.insert(0, str(root.parents[1]))
+    __package__ = "knowledge_base.app"
+
+from .admin import router
+from .ingest.config import load_config
+from .service.main import _check_token, app
+
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=['127.0.0.1','localhost'])
 # 返回管理首页。禁用页面缓存，避免更新后继续使用旧版管理脚本。
 @app.get('/',include_in_schema=False)
 def home():
     return FileResponse(root/'web'/'admin.html',headers={'Cache-Control':'no-store','X-Frame-Options':'DENY'})
-import httpx
-from fastapi import Request
-from fastapi.responses import JSONResponse
-from service.main import _check_token
 
 ENDPOINTS={'DeepSeek':'https://api.deepseek.com/chat/completions',
            'OpenAI':'https://api.openai.com/v1/chat/completions',
@@ -55,28 +62,16 @@ async def answer(request: Request):
     except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError):
         return fail('模型连接失败或响应格式异常，请检查网络和模型服务。',502)
 
-from admin import router
 app.include_router(router)
-if __name__=='__main__':
-    import msvcrt
-    from ingest.config import load_config
-    from kb_paths import RUN
-    lockfile=open(RUN/'running.lock','a+b')
-    msvcrt.locking(lockfile.fileno(),msvcrt.LK_NBLCK,1)
-    cfg=load_config()
-    if cfg['milvus']['uri']!='http://127.0.0.1:29531':
-        raise RuntimeError('请使用 Demo 专属 Milvus 端口 29531')
-    # 先验证 Milvus 能响应查询，避免数据库不可用时就开始创建初始版本。
-    from pymilvus import MilvusClient
-    try:
-        db = MilvusClient(uri=cfg['milvus']['uri'], timeout=6)
-        try:
-            db.list_collections(timeout=6)
-        finally:
-            db.close()
-    except Exception as exc:
-        raise SystemExit(
-            '无法连接 Milvus 127.0.0.1:29531。请在 WSL 的 knowledge_base 目录执行 '
-            'docker compose up -d --wait，检查 docker compose ps 和 Windows 端口转发。'
-        ) from exc
-    uvicorn.run(app,host='127.0.0.1',port=cfg['service']['port'],access_log=False)
+
+
+def create_web_server():
+    """内嵌模式只挂载页面和接口，保留 Agent 日志与现有知识库状态。"""
+    port = load_config()["service"]["port"]
+    return uvicorn.Server(uvicorn.Config(
+        app, host="127.0.0.1", port=port, lifespan="off", access_log=False, log_config=None,
+    ))
+
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=load_config()["service"]["port"], access_log=False)

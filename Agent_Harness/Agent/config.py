@@ -203,6 +203,22 @@ RAG_ENABLED = True
 # 每次检索返回的条数
 RAG_TOP_K = 6
 
+# 知识库后端：切换为 chroma 即可使用原本的本地检索。
+RAG_BACKEND = "milvus"
+if RAG_BACKEND not in ("milvus", "chroma"):
+    raise ValueError(f"不支持的知识库后端：{RAG_BACKEND}")
+
+# 内嵌检索直接调用 Python 引擎，管理页开关不影响对话检索。
+RAG_MILVUS_SEARCH_MODE = "search"  # search 通用检索，business 业务检索
+RAG_MILVUS_USE_CACHE = True
+RAG_MILVUS_RETRY_SECONDS = 10
+
+# 自动管理本机 Milvus 容器，复用原有 Docker 命名卷。
+RAG_MILVUS_AUTO_START_DOCKER = True
+RAG_MILVUS_USE_WSL = True
+RAG_MILVUS_USE_CPU = True
+RAG_MILVUS_WEB_ENABLED = True  # 启用原有的本地知识库管理、同步和测试页面
+
 
 # ============================================================
 # 工具调用配置

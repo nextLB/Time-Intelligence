@@ -1,12 +1,6 @@
 from __future__ import annotations
 
-import hashlib
-import json
-import time
-from collections import defaultdict
-
-from .config import load_config
-from .state import connect, data_paths, now
+from pymilvus import DataType
 
 VEC_DIM = 512
 
@@ -15,6 +9,7 @@ class Encoder:
     """BGE-small-zh-v1.5，CLS + L2 归一，与线上查询侧同口径。"""
 
     def __init__(self, cfg: dict):
+        # 只有增量入库需要创建编码器，单独管理集合时无需加载模型依赖。
         import torch
         from transformers import AutoModel, AutoTokenizer
 
@@ -24,7 +19,7 @@ class Encoder:
         self.model = AutoModel.from_pretrained(path, local_files_only=True).eval()
         if int(self.model.config.hidden_size) != VEC_DIM:
             raise ValueError(f"model hidden_size != {VEC_DIM}: {self.model.config.hidden_size}")
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = "cuda" if not cfg.get("cpu_only") and torch.cuda.is_available() else "cpu"
         self.model.to(self.device)
         self.batch = int(cfg.get("embed", {}).get("batch_size", 32))
         self.max_len = int(cfg.get("embed", {}).get("max_length", 256))
@@ -67,8 +62,6 @@ def _milvus_row(c: dict, vec: list[float]) -> dict:
 
 # 已存在的集合直接加载。首次创建时设置向量维度、相似度度量和标量索引。
 def ensure_collection(client, name: str, drop: bool = False) -> None:
-    from pymilvus import DataType
-
     if drop: raise ValueError("No destructive rebuild")
     if client.has_collection(name):
         client.load_collection(name)

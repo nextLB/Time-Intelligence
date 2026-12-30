@@ -4,9 +4,13 @@ import hashlib
 import json
 import re
 from collections import Counter
-from pathlib import Path
 
+from tokenizers import Tokenizer
+
+from .budget import expand
 from .config import load_config
+from .continuation import repair
+from .extract.formats import parts as format_parts
 from .state import add_reject, clear_rejects, connect, data_paths, merge_metrics, now, set_asset
 
 MD_HEAD = re.compile(r"^(#{1,6})\s+(\S.*)$")
@@ -251,7 +255,6 @@ def build_parts(doc: dict, cfg: dict):
     kind = doc["kind"]
 
     if kind in ("xls","xlsx","ppt","pptx","md"):
-        from .extract.formats import parts as format_parts
         return format_parts(doc)
     if kind == "csv":
         rows = doc.get("rows") or []
@@ -285,7 +288,6 @@ def build_parts(doc: dict, cfg: dict):
         return parts, sections, stats
 
     pages = doc.get("pages") or []
-    from .continuation import repair
     repair(pages)
     body_size = body_font_size(pages)
     flat: list[tuple[int, dict]] = []
@@ -395,8 +397,6 @@ def run_chunk(cfg: dict | None = None, only: str | None = None, incremental=Fals
     conn = connect(cfg)
     paths = data_paths(cfg)
     root = cfg["paths"]["source_root"]
-    from tokenizers import Tokenizer
-    from .budget import expand
     tok = Tokenizer.from_file(str(cfg['paths']['model_dir'] / 'tokenizer.json'))
     tok.no_truncation()
     rows = conn.execute(

@@ -2,8 +2,8 @@
   "SchemaVersion": 1,
   "ProductName": "Agent Harness",
   "ShortName": "Harness",
-  "Version": "V1.6",
+  "Version": "V1.7",
   "AndroidVersionCode": 2,
   "AndroidPackageName": "com.example.agentharness",
-  "SettingsAppName": "Agent Harness V1.6"
+  "SettingsAppName": "Agent Harness V1.7"
 }
